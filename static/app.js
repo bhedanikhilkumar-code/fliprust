@@ -594,7 +594,7 @@
     if (state.singleMode) return Math.min(total, state.page + 1);
     if (state.page === 1) return Math.min(total, 2);
     const even = state.page % 2 === 0 ? state.page : state.page - 1;
-    return Math.min(total, even + 2);
+    return even + 2 <= total ? even + 2 : state.page;
   }
   function prevTargetPage() {
     if (state.singleMode) return Math.max(1, state.page - 1);
@@ -664,8 +664,8 @@
     const [curL, curR] = fromSingle ? [null, state.page] : getVisiblePages(state.page);
     const [nxtL, nxtR] = toSingle ? [null, targetPage] : getVisiblePages(targetPage);
 
-    const frontPage = fromSingle ? (isFwd ? state.page : curL) : (isFwd ? curR : curL);
-    const backPage = toSingle ? (isFwd ? targetPage : nxtR) : (isFwd ? nxtL : nxtR);
+    const frontPage = state.singleMode ? state.page : (isFwd ? curR : curL);
+    const backPage = state.singleMode ? targetPage : (isFwd ? nxtL : nxtR);
 
     const [frontUrl, backUrl] = await Promise.all([
       getPageImageUrl(frontPage, false),
@@ -1077,8 +1077,12 @@
     $('btnSideNext').addEventListener('click', () => (state.rtl ? stepPrev() : stepNext()));
     $('cmdBackward').addEventListener('click', stepPrev);
     $('cmdForward').addEventListener('click', stepNext);
-    $('cmdFastBackward').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); flipTo(1, 'backward'); });
-    $('cmdFastForward').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); state.book && flipTo(state.book.page_count, 'forward'); });
+    const setSettingsOpen = (open) => {
+      $('settingsMenu').classList.toggle('hidden', !open);
+      $('cornerTools').classList.toggle('menu-open', open);
+    };
+    $('cmdFastBackward').addEventListener('click', () => { setSettingsOpen(false); flipTo(1, 'backward'); });
+    $('cmdFastForward').addEventListener('click', () => { setSettingsOpen(false); state.book && flipTo(state.book.page_count, 'forward'); });
 
     let lastInpJump = { page: -1, at: 0 };
     const jumpFromInput = (raw) => {
@@ -1115,7 +1119,7 @@
       a.download = state.book.filename;
       a.click();
     });
-    $('cmdPrint').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); window.print(); });
+    $('cmdPrint').addEventListener('click', () => { setSettingsOpen(false); window.print(); });
     $('cmdFullScreen').addEventListener('click', () => {
       try {
         if (!document.fullscreenElement) {
@@ -1158,7 +1162,7 @@
       $('cmdToc').classList.toggle('active', !d.classList.contains('hidden'));
     };
     $('cmdToc').addEventListener('click', () => toggleToc());
-    $('cmdSearchIcon').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); toggleToc('search'); });
+    $('cmdSearchIcon').addEventListener('click', () => { setSettingsOpen(false); toggleToc('search'); });
     $('cmdCloseToc').addEventListener('click', () => {
       $('tocDrawer').classList.add('hidden');
       $('cmdToc').classList.remove('active');
@@ -1166,8 +1170,11 @@
     document.querySelectorAll('.toc-tab').forEach((t) => t.addEventListener('click', () => switchTocTab(t.dataset.tab)));
     $('searchInput').addEventListener('input', handleSearchInput);
 
-    $('cmdSettings').addEventListener('click', (e) => { e.stopPropagation(); $('settingsMenu').classList.toggle('hidden'); });
-    document.addEventListener('click', (e) => { if (!e.target.closest('.dropup-top, .dropup')) $('settingsMenu').classList.add('hidden'); });
+    $('cmdSettings').addEventListener('click', (e) => {
+      e.stopPropagation();
+      setSettingsOpen($('settingsMenu').classList.contains('hidden'));
+    });
+    document.addEventListener('click', (e) => { if (!e.target.closest('.dropup-top, .dropup')) setSettingsOpen(false); });
 
     $('cmdSinglePage').addEventListener('click', () => { state.manualModeOverride = !state.singleMode; updateLayoutAndRender(); showToast(state.singleMode ? 'Single page' : 'Double spread'); });
     $('cmdAutoPlay').addEventListener('click', () => {
@@ -1211,7 +1218,7 @@
     });
 
     $('optShare').addEventListener('click', () => {
-      $('settingsMenu').classList.add('hidden');
+      setSettingsOpen(false);
       $('shareLinkInput').value = window.location.href;
       $('shareWnd').classList.remove('hidden');
     });
@@ -1232,7 +1239,7 @@
     });
 
     $('optStats').addEventListener('click', async () => {
-      $('settingsMenu').classList.add('hidden');
+      setSettingsOpen(false);
       if (!state.book) return;
       flushAnalytics();
       try {
@@ -1296,7 +1303,7 @@
         $('tocDrawer').classList.add('hidden');
         $('cmdToc').classList.remove('active');
         $('shareWnd').classList.add('hidden');
-        $('settingsMenu').classList.add('hidden');
+        setSettingsOpen(false);
         document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
       }
     });

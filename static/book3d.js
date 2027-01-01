@@ -30,6 +30,7 @@ export class Book3DEngine {
     this.lightLevel = 1.0;
 
     this.texCache = new Map();
+    this.maxCachedTex = 12;
     this.whiteTex = this.makeWhiteTexture();
 
     // Scratch buffers (zero GC pauses during animation)
@@ -579,7 +580,12 @@ export class Book3DEngine {
 
   async loadTexture(pageNum) {
     if (!pageNum || pageNum < 1 || pageNum > this.totalPages) return this.whiteTex;
-    if (this.texCache.has(pageNum)) return this.texCache.get(pageNum);
+    if (this.texCache.has(pageNum)) {
+      const hit = this.texCache.get(pageNum);
+      this.texCache.delete(pageNum);
+      this.texCache.set(pageNum, hit);
+      return hit;
+    }
     const url = this.cb.getPageUrl ? await this.cb.getPageUrl(pageNum) : null;
     if (!url) return this.whiteTex;
 
@@ -612,7 +618,12 @@ export class Book3DEngine {
           tex.magFilter = this.THREE.LinearFilter;
           tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
           tex.needsUpdate = true;
+          if (this.texCache.has(pageNum)) {
+            this.texCache.get(pageNum).dispose();
+            this.texCache.delete(pageNum);
+          }
           this.texCache.set(pageNum, tex);
+          this.pruneTexCache();
           this.markDirty();
           resolve(tex);
         } catch (_) {
@@ -622,6 +633,24 @@ export class Book3DEngine {
       img.onerror = () => resolve(this.whiteTex);
       img.src = url;
     });
+  }
+
+  pruneTexCache() {
+    if (this.texCache.size <= this.maxCachedTex) return;
+    const [curL, curR] = this.getTrueSpread(this.page);
+    const keep = new Set([curL, curR].filter(Boolean));
+    if (this.anim && this.anim.targetPage) {
+      const [nxtL, nxtR] = this.getTrueSpread(this.anim.targetPage);
+      if (nxtL) keep.add(nxtL);
+      if (nxtR) keep.add(nxtR);
+    }
+    for (const [k, tex] of this.texCache) {
+      if (this.texCache.size <= this.maxCachedTex) break;
+      if (keep.has(k)) continue;
+      if (this.turnMat.map === tex || this.leftMat.map === tex || this.rightMat.map === tex) continue;
+      tex.dispose();
+      this.texCache.delete(k);
+    }
   }
 
   async refreshRestPages() {
@@ -705,8 +734,8 @@ export class Book3DEngine {
 
   stepSpring(pos, vel, target, dt) {
     const accel = (p, v) => {
-      const diff = Math.max(-2.2, Math.min(2.2, 9.5 * (p - target)));
-      return 30 * (2 / (1 + Math.exp(diff)) - 1) - 8.8 * v;
+      const diff = Math.max(-2.2, Math.min(2.2, 10.5 * (p - target)));
+      return 44 * (2 / (1 + Math.exp(diff)) - 1) - 10.2 * v;
     };
     const k1v = accel(pos, vel), k1x = vel;
     const k2v = accel(pos + 0.5 * dt * k1x, vel + 0.5 * dt * k1v), k2x = vel + 0.5 * dt * k1v;
@@ -722,7 +751,7 @@ export class Book3DEngine {
     if (this.singleMode) return Math.min(this.totalPages, p + 1);
     if (p === 1) return Math.min(this.totalPages, 2);
     const even = p % 2 === 0 ? p : p - 1;
-    return Math.min(this.totalPages, even + 2);
+    return even + 2 <= this.totalPages ? even + 2 : p;
   }
   prevTarget(p = this.page) {
     if (this.singleMode) return Math.max(1, p - 1);
@@ -823,7 +852,7 @@ export class Book3DEngine {
         mode: 'slide',
         targetPage,
         t: 0,
-        v: 2.2,
+        v: 2.8,
         targetT: 1,
         fromX: this._camX,
         toX: this.getTargetCenterX(targetPage),
@@ -839,7 +868,7 @@ export class Book3DEngine {
     this.anim = {
       ...session,
       targetT: isFwd ? 1 : 0,
-      v: isFwd ? 1.55 : -1.55,
+      v: isFwd ? 2.0 : -2.0,
       commit: true,
     };
     this.fitCamera();

@@ -779,6 +779,10 @@ body.bg-dark .brand-img { color: rgba(255, 255, 255, 0.35); }
   .float-wnd.toc { left: 8px; right: 8px; top: auto; bottom: 58px; width: auto; }
   .tocview { max-height: 46vh; }
 }
+@container (max-width: 370px) {
+  .buttons .cmd { padding: 9px 8px; }
+  .pages { padding: 0 6px; }
+}
 
 @media (max-width: 860px) { .hide-sm { display: none !important; } }
 @media (max-width: 767px) {
@@ -794,9 +798,13 @@ body.bg-dark .brand-img { color: rgba(255, 255, 255, 0.35); }
 }
 @media (max-width: 600px) {
   .corner-tools { top: 6px; right: 6px; gap: 2px; opacity: 0.34; transition: opacity 0.15s; }
-  .corner-tools:hover, .corner-tools:focus-within { opacity: 1; }
+  .corner-tools:hover, .corner-tools:focus-within, .corner-tools.menu-open { opacity: 1 !important; }
   .corner-btn { padding: 5px; border: none; background: rgba(255, 255, 255, 0.45); border-radius: 4px; }
   .top-title { display: none; }
+}
+@media (max-width: 375px) {
+  .buttons .cmd { padding: 9px 8px; }
+  .pages { padding: 0 6px; }
 }
 @media (max-width: 480px) {
   .brand-img { display: none !important; }
