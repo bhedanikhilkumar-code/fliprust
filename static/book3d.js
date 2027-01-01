@@ -1,6 +1,7 @@
-/* High-performance WebGL 3D curved-sheet flipbook renderer.
-   Zero per-frame allocations, pre-baked Catmull-Rom profile math, on-demand rendering,
-   lightweight dynamic contact shadow (no expensive PCF shadowMap pass), smooth 60 FPS on mobile. */
+/* High-performance photorealistic WebGL 3D flipbook renderer.
+   Features natural angled reading camera, striped stacked-paper volume edges,
+   matte cover backing board, baked spine gutter shading, dual warm/cool paper lighting,
+   moving curl shadow & sheen, zero per-frame allocations, and on-demand 60 FPS rendering. */
 
 export class Book3DEngine {
   constructor(THREE, container, callbacks) {
@@ -8,16 +9,16 @@ export class Book3DEngine {
     this.container = container;
     this.cb = callbacks || {};
 
-    this.resX = 18;
+    this.resX = 20;
     this.resZ = 10;
-    this.wave = 0.5;
-    this.cornerFlex = 0.5;
-    this.cornerBend = 11;
-    this.cornerDev = 0.28;
+    this.wave = 0.68;
+    this.cornerFlex = 0.52;
+    this.cornerBend = 10.5;
+    this.cornerDev = 0.30;
 
     this.bookW = 0.21;
     this.bookH = 0.297;
-    this.thickness = 0.008;
+    this.thickness = 0.011;
     this.aspect = 0.21 / 0.297;
 
     this.totalPages = 1;
@@ -31,7 +32,7 @@ export class Book3DEngine {
     this.texCache = new Map();
     this.whiteTex = this.makeWhiteTexture();
 
-    // Reusable scratch buffers (zero GC allocations per frame)
+    // Reusable scratch buffers (zero heap allocations per frame)
     this._profX = new Float32Array(this.resX);
     this._profY = new Float32Array(this.resX);
     this._lrX = new Float32Array(this.resX);
@@ -59,33 +60,85 @@ export class Book3DEngine {
     this.startLoop();
   }
 
-  markDirty() {
-    this._dirty = true;
-  }
+  markDirty() { this._dirty = true; }
 
   makeWhiteTexture() {
     const c = document.createElement('canvas');
     c.width = 2; c.height = 2;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#fcfbf8';
     ctx.fillRect(0, 0, 2, 2);
     const t = new this.THREE.CanvasTexture(c);
     t.colorSpace = this.THREE.SRGBColorSpace;
     return t;
   }
 
+  // Realistic horizontally-lined stacked paper edge texture
+  makePaperEdgeTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#f4f2ec';
+    ctx.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 2) {
+      const tone = y % 6 === 0 ? '#ccc8be' : (y % 4 === 0 ? '#dedbd3' : '#e8e5de');
+      ctx.fillStyle = tone;
+      ctx.fillRect(0, y, 64, 1);
+    }
+    const t = new this.THREE.CanvasTexture(c);
+    t.wrapS = this.THREE.RepeatWrapping;
+    t.wrapT = this.THREE.RepeatWrapping;
+    t.colorSpace = this.THREE.SRGBColorSpace;
+    return t;
+  }
+
+  // Soft wide ambient shadow on desk surface beneath book
   makeSoftShadowTexture() {
     const c = document.createElement('canvas');
-    c.width = 128; c.height = 128;
+    c.width = 256; c.height = 256;
     const ctx = c.getContext('2d');
-    const g = ctx.createRadialGradient(64, 68, 12, 64, 68, 62);
-    g.addColorStop(0, 'rgba(0,0,0,0.28)');
-    g.addColorStop(0.55, 'rgba(0,0,0,0.14)');
+    const g = ctx.createRadialGradient(128, 134, 34, 128, 134, 124);
+    g.addColorStop(0, 'rgba(0,0,0,0.34)');
+    g.addColorStop(0.55, 'rgba(0,0,0,0.19)');
+    g.addColorStop(0.82, 'rgba(0,0,0,0.06)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    const t = new this.THREE.CanvasTexture(c);
-    return t;
+    ctx.fillRect(0, 0, 256, 256);
+    return new this.THREE.CanvasTexture(c);
+  }
+
+  // Baked spine crease + warm crest highlight overlay for open spreads
+  makeGutterTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 8;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 128, 0);
+    g.addColorStop(0.0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.28, 'rgba(0,0,0,0.03)');
+    g.addColorStop(0.45, 'rgba(0,0,0,0.16)');
+    g.addColorStop(0.50, 'rgba(0,0,0,0.34)');
+    g.addColorStop(0.55, 'rgba(0,0,0,0.15)');
+    g.addColorStop(0.72, 'rgba(0,0,0,0.025)');
+    g.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 8);
+    return new this.THREE.CanvasTexture(c);
+  }
+
+  // Dynamic soft shadow cast by the turning sheet onto the opposite page
+  makeCurlShadowTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 8;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 128, 0);
+    g.addColorStop(0.0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.32, 'rgba(0,0,0,0.14)');
+    g.addColorStop(0.50, 'rgba(0,0,0,0.36)');
+    g.addColorStop(0.68, 'rgba(0,0,0,0.12)');
+    g.addColorStop(1.0, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 8);
+    return new this.THREE.CanvasTexture(c);
   }
 
   initScene() {
@@ -94,12 +147,10 @@ export class Book3DEngine {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(28, w / h, 0.05, 20);
-    this.camera.position.set(0, 1.35, 0.05);
+    // Slightly wider 32deg FOV accentuates realistic 3D depth on open pages and flying turns!
+    this.camera = new THREE.PerspectiveCamera(32, w / h, 0.05, 20);
     this.camera.up.set(0, 0, -1);
-    this.camera.lookAt(0, 0, 0);
 
-    // No shadowMap pass -> massive FPS boost on mobile WebGL!
     this.renderer = new THREE.WebGLRenderer({
       alpha: true,
       antialias: true,
@@ -115,52 +166,50 @@ export class Book3DEngine {
     this.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;will-change:transform;';
     this.container.appendChild(this.canvas);
 
-    this.ambient = new THREE.AmbientLight(0xf6f6f4, 0.94);
+    // Three-point editorial lighting for silky curved paper highlights
+    this.ambient = new THREE.AmbientLight(0xf6f4f0, 0.78);
     this.scene.add(this.ambient);
 
-    this.dirLight = new THREE.DirectionalLight(0xffffff, 0.42);
-    this.dirLight.position.set(0.16, 2.2, 0.24);
-    this.scene.add(this.dirLight);
+    // Warm key light from top-left creates glossy gradient across arched pages
+    this.keyLight = new THREE.DirectionalLight(0xfffaf0, 0.52);
+    this.keyLight.position.set(-0.55, 1.75, 0.65);
+    this.scene.add(this.keyLight);
+
+    // Subtle cool rim/fill light from right balances dark inner curve
+    this.fillLight = new THREE.DirectionalLight(0xeef4ff, 0.24);
+    this.fillLight.position.set(0.75, 1.25, -0.35);
+    this.scene.add(this.fillLight);
 
     this.bookGroup = new THREE.Group();
     this.scene.add(this.bookGroup);
 
-    // Zero-cost soft contact shadow quad directly under the book
-    const shadowTex = this.makeSoftShadowTexture();
+    // Grounded soft desk shadow
     this.contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.9, depthWrite: false })
+      new THREE.MeshBasicMaterial({ map: this.makeSoftShadowTexture(), transparent: true, opacity: 0.92, depthWrite: false })
     );
     this.contactShadow.rotation.x = -Math.PI / 2;
-    this.contactShadow.position.y = -0.008;
+    this.contactShadow.position.set(0.004, -0.011, 0.012);
     this.bookGroup.add(this.contactShadow);
 
+    // Slim hardcover backing board (subtle dark matte rim peeking slightly around book)
+    const coverMat = new THREE.MeshStandardMaterial({ color: 0x262930, roughness: 0.85, metalness: 0.04 });
+    this.coverBoard = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), coverMat);
+    this.coverBoard.position.y = -0.009;
+    this.bookGroup.add(this.coverBoard);
+
     // Dynamic curl shadow strip cast onto resting page during flip
-    this.curlShadowTex = this.makeCurlShadowTexture();
     this.curlShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({ map: this.curlShadowTex, transparent: true, opacity: 0, depthWrite: false })
+      new THREE.MeshBasicMaterial({ map: this.makeCurlShadowTexture(), transparent: true, opacity: 0, depthWrite: false })
     );
     this.curlShadow.rotation.x = -Math.PI / 2;
-    this.curlShadow.position.y = 0.004;
+    this.curlShadow.position.y = 0.007;
     this.curlShadow.visible = false;
     this.bookGroup.add(this.curlShadow);
 
     this.raycaster = new THREE.Raycaster();
     this.ndc = new THREE.Vector2();
-  }
-
-  makeCurlShadowTexture() {
-    const c = document.createElement('canvas');
-    c.width = 64; c.height = 8;
-    const ctx = c.getContext('2d');
-    const g = ctx.createLinearGradient(0, 0, 64, 0);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.5, 'rgba(0,0,0,0.35)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 8);
-    return new this.THREE.CanvasTexture(c);
   }
 
   buildControlSplines() {
@@ -173,20 +222,18 @@ export class Book3DEngine {
     ];
     this.kfY = [
       [0, 0, 0, 0, 0],
-      [0, 0.03, 0.0166, 0.0033, 0.0001],
-      [0, 0.0596, 0.0331, 0.0065, 0.0002],
-      [0, 0.2165, 0.383, 0.492, 0.5736],
+      [0, 0.032, 0.019, 0.004, 0.0002],
+      [0, 0.068, 0.039, 0.0085, 0.0004],
+      [0, 0.228, 0.398, 0.506, 0.584],
       [0, 0.25, 0.5, 0.75, 1.0],
     ];
   }
 
-  // Fast closed-form quadratic interpolation across 3 keyframes (0..1) — zero sqrt / allocations!
   quad3(a, b, c, t) {
     const inv = 1 - t;
     return inv * inv * a + 2 * inv * t * b + t * t * c;
   }
 
-  // Fast Catmull-Rom evaluation across 5 control points (zero allocations!)
   evalCR5(arr, u) {
     const s = u * 4;
     const i = Math.min(3, Math.floor(s));
@@ -205,7 +252,6 @@ export class Book3DEngine {
     );
   }
 
-  // Populate reusable _lrX / _lrY arrays ordered strictly left -> right on screen
   fillLeftRightProfile(side, localAngle, mode, hOffset) {
     const i0 = mode === 'closed' ? 0 : 2;
     const i1 = i0 + 1;
@@ -233,8 +279,8 @@ export class Book3DEngine {
       if (hOffset !== 0) {
         const uPrev = Math.max(0, u - 0.04);
         const uNext = Math.min(1, u + 0.04);
-        let nx = -(this.evalCR5(this._cpY, uNext) - this.evalCR5(this._cpY, uPrev));
-        let ny = this.evalCR5(this._cpX, uNext) - this.evalCR5(this._cpX, uPrev);
+        const nx = -(this.evalCR5(this._cpY, uNext) - this.evalCR5(this._cpY, uPrev));
+        const ny = this.evalCR5(this._cpX, uNext) - this.evalCR5(this._cpX, uPrev);
         const len = Math.hypot(nx, ny) || 1;
         this._profX[i] = (px + (nx / len) * hOffset) * w;
         this._profY[i] = (py + (ny / len) * hOffset) * w;
@@ -292,8 +338,8 @@ export class Book3DEngine {
   createPaperMat(map) {
     return new this.THREE.MeshStandardMaterial({
       map: map || this.whiteTex,
-      roughness: 0.84,
-      metalness: 0.0,
+      roughness: 0.72,
+      metalness: 0.01,
       side: this.THREE.FrontSide,
     });
   }
@@ -306,7 +352,7 @@ export class Book3DEngine {
     const h = this.bookH;
     const halfH = h * 0.5;
     const useCurl = Math.abs(cornerLift) > 0.002;
-    const maxDist = (1 - this.cornerFlex) * Math.min(w, h) * 1.35;
+    const maxDist = (1 - this.cornerFlex) * Math.min(w, h) * 1.4;
     const outerX = cornerSide > 0 ? this._lrX[cols - 1] : this._lrX[0];
     if (useCurl) this._axisVec.set(cornerSide > 0 ? -1 : 1, 0, 1).normalize();
 
@@ -323,7 +369,7 @@ export class Book3DEngine {
           const distFromCorner = Math.abs(outerX - x) + dz;
           if (distFromCorner < maxDist) {
             const k = 1 - distFromCorner / maxDist;
-            const theta = this.cornerDev * cornerLift / (1 + Math.exp(-this.cornerBend * (k - 0.44)));
+            const theta = this.cornerDev * cornerLift / (1 + Math.exp(-this.cornerBend * (k - 0.42)));
             this._tmpVec.set(x - outerX, y, z - halfH);
             this._tmpVec.applyAxisAngle(this._axisVec, cornerSide * theta);
             x = this._tmpVec.x + outerX;
@@ -357,11 +403,28 @@ export class Book3DEngine {
 
     this.bookGroup.add(this.leftMesh, this.rightMesh, this.turnMesh);
 
-    const edgeMat = new THREE.MeshStandardMaterial({ color: 0xe6e4de, roughness: 0.94, metalness: 0 });
+    // Striped stacked-paper volume blocks beneath left & right sides
+    const paperEdgeTex = this.makePaperEdgeTexture();
+    const edgeMat = new THREE.MeshStandardMaterial({
+      map: paperEdgeTex,
+      roughness: 0.9,
+      metalness: 0,
+    });
+    const topMat = new THREE.MeshStandardMaterial({ color: 0xfaf9f5, roughness: 0.9, metalness: 0 });
+    const stackMats = [edgeMat, edgeMat, topMat, topMat, edgeMat, edgeMat];
     const box = new THREE.BoxGeometry(1, 1, 1);
-    this.leftStack = new THREE.Mesh(box, edgeMat);
-    this.rightStack = new THREE.Mesh(box, edgeMat);
+    this.leftStack = new THREE.Mesh(box, stackMats);
+    this.rightStack = new THREE.Mesh(box, stackMats);
     this.bookGroup.add(this.leftStack, this.rightStack);
+
+    // Soft center spine gutter crease overlay (adds deep open-book realism!)
+    this.gutterOverlay = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: this.makeGutterTexture(), transparent: true, opacity: 0.95, depthWrite: false })
+    );
+    this.gutterOverlay.rotation.x = -Math.PI / 2;
+    this.gutterOverlay.position.y = 0.0085;
+    this.bookGroup.add(this.gutterOverlay);
   }
 
   setBook(meta, initialPage = 1) {
@@ -370,7 +433,7 @@ export class Book3DEngine {
     this.aspect = Math.max(0.45, Math.min(2.2, meta.aspect_ratio || 0.707));
     this.bookH = 0.297;
     this.bookW = this.bookH * this.aspect;
-    this.thickness = Math.min(0.014, Math.max(0.003, this.totalPages * 0.00055));
+    this.thickness = Math.min(0.018, Math.max(0.005, this.totalPages * 0.0008));
 
     this.texCache.forEach((t) => t.dispose());
     this.texCache.clear();
@@ -385,36 +448,48 @@ export class Book3DEngine {
   }
 
   applyDimensions() {
-    this.leftStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
-    this.rightStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
-    this.curlShadow.scale.set(this.bookW * 0.48, this.bookH * 1.02, 1);
-    this.updateContactShadow(this.page);
+    this.leftStack.scale.set(this.bookW * 0.994, this.thickness * 0.5, this.bookH * 0.994);
+    this.rightStack.scale.set(this.bookW * 0.994, this.thickness * 0.5, this.bookH * 0.994);
+    this.curlShadow.scale.set(this.bookW * 0.56, this.bookH * 1.02, 1);
+    this.gutterOverlay.scale.set(this.bookW * 0.42, this.bookH * 0.996, 1);
+    this.updateFrameChrome(this.page);
     this.fitCamera();
   }
 
-  updateContactShadow(p = this.page) {
+  updateFrameChrome(p = this.page) {
     const isSingle = this.singleMode || this.isClosedCover(p);
+    const padX = 0.007;
+    const padZ = 0.008;
+    const boardH = 0.0024;
     if (isSingle) {
-      this.contactShadow.scale.set(this.bookW * 1.18, this.bookH * 1.14, 1);
-      this.contactShadow.position.x = -this.getTargetCenterX(p);
+      const cx = -this.getTargetCenterX(p);
+      this.contactShadow.scale.set(this.bookW * 1.24, this.bookH * 1.18, 1);
+      this.contactShadow.position.x = cx + 0.004;
+      this.coverBoard.scale.set(this.bookW + padX, boardH, this.bookH + padZ);
+      this.coverBoard.position.set(cx, -this.thickness * 0.65 - boardH, 0);
+      this.gutterOverlay.visible = false;
     } else {
-      this.contactShadow.scale.set(this.bookW * 2.18, this.bookH * 1.14, 1);
-      this.contactShadow.position.x = 0;
+      this.contactShadow.scale.set(this.bookW * 2.24, this.bookH * 1.18, 1);
+      this.contactShadow.position.x = 0.004;
+      this.coverBoard.scale.set(this.bookW * 2 + padX * 1.6, boardH, this.bookH + padZ);
+      this.coverBoard.position.set(0, -this.thickness * 0.65 - boardH, 0);
+      this.gutterOverlay.visible = true;
     }
   }
 
   setLayout(singleMode, rtl = false) {
     this.singleMode = singleMode;
     this.rtl = rtl;
-    this.updateContactShadow(this.page);
+    this.updateFrameChrome(this.page);
     this.fitCamera();
     this.refreshRestPages();
   }
 
   setLighting(val) {
     this.lightLevel = val;
-    this.ambient.intensity = 0.62 + 0.44 * val;
-    this.dirLight.intensity = 0.20 + 0.36 * val;
+    this.ambient.intensity = 0.56 + 0.34 * val;
+    this.keyLight.intensity = 0.30 + 0.32 * val;
+    this.fillLight.intensity = 0.14 + 0.18 * val;
     this.markDirty();
   }
 
@@ -452,6 +527,7 @@ export class Book3DEngine {
     return 0;
   }
 
+  // Natural 14° editorial reading camera angle! Flattens gently when zoomed in for sharp reading.
   fitCamera() {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
@@ -462,8 +538,8 @@ export class Book3DEngine {
     this.renderer.setSize(w, h);
 
     const isVisSingle = this.singleMode || this.isClosedCover(this.page);
-    const visW = isVisSingle ? this.bookW * 1.15 : this.bookW * 2.14;
-    const visH = this.bookH * 1.20;
+    const visW = isVisSingle ? this.bookW * 1.18 : this.bookW * 2.16;
+    const visH = this.bookH * 1.24;
 
     const fovRad = (this.camera.fov * Math.PI) / 180;
     const availH = Math.max(0.15, 1 - 116 / Math.max(300, h));
@@ -473,13 +549,17 @@ export class Book3DEngine {
     const distW = (visW / 2) / (Math.tan(fovRad / 2) * this.camera.aspect * availW);
     const dist = Math.max(distH, distW) / this.scale;
 
+    // 14.5 deg reading tilt on default view, flattening toward 4 deg when zoomed in
+    const zoomFlatten = Math.max(0.25, 1 - (this.scale - 0.95) * 0.48);
+    const tiltRad = (14.5 * Math.PI / 180) * zoomFlatten;
+    const camY = Math.cos(tiltRad) * dist;
+    const camZ = Math.sin(tiltRad) * dist;
+
     const worldPerPx = (2 * dist * Math.tan(fovRad / 2)) / h;
-    this.camera.position.set(
-      -this.panX * worldPerPx,
-      dist,
-      0.03 * dist - this.panY * worldPerPx
-    );
-    this.camera.lookAt(-this.panX * worldPerPx, 0, -this.panY * worldPerPx);
+    const offX = -this.panX * worldPerPx;
+    const offZ = -this.panY * worldPerPx;
+    this.camera.position.set(offX, camY, camZ + offZ);
+    this.camera.lookAt(offX, -0.004, offZ - 0.008 * zoomFlatten);
     this.markDirty();
   }
 
@@ -494,7 +574,7 @@ export class Book3DEngine {
         url,
         (tex) => {
           tex.colorSpace = this.THREE.SRGBColorSpace;
-          tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+          tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
           tex.needsUpdate = true;
           this.texCache.set(pageNum, tex);
           this.markDirty();
@@ -513,10 +593,11 @@ export class Book3DEngine {
     const [lTex, rTex] = await Promise.all([this.loadTexture(lNum), this.loadTexture(rNum)]);
 
     const progress = (p - 1) / Math.max(1, this.totalPages - 1);
-    const hLeft = Math.max(0.0008, progress * this.thickness);
-    const hRight = Math.max(0.0008, (1 - progress) * this.thickness);
+    const hLeft = Math.max(0.0022, progress * this.thickness);
+    const hRight = Math.max(0.0022, (1 - progress) * this.thickness);
     const isOpen = !!lNum && !!rNum;
-    const restA = isOpen ? Math.PI * 0.22 : 0.0;
+    // Noticeable graceful spine arch on open spreads; crisp flat resting cover when closed
+    const restA = isOpen ? Math.PI * 0.34 : 0.0;
 
     this.leftMesh.visible = !!lNum;
     this.rightMesh.visible = !!rNum;
@@ -529,7 +610,7 @@ export class Book3DEngine {
       this.fillLeftRightProfile('left', restA, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
       this.leftStack.scale.y = hLeft;
-      this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0003, 0);
+      this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0005, 0);
     }
     if (rNum) {
       this.rightMat.map = rTex;
@@ -537,12 +618,12 @@ export class Book3DEngine {
       this.fillLeftRightProfile('right', restA, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
       this.rightStack.scale.y = hRight;
-      this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0003, 0);
+      this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0005, 0);
     }
 
     if (!this.anim && !this.dragState) {
       this.bookGroup.position.x = this.getTargetCenterX(p);
-      this.updateContactShadow(p);
+      this.updateFrameChrome(p);
     }
     this.markDirty();
   }
@@ -559,23 +640,23 @@ export class Book3DEngine {
       this.turnMat.needsUpdate = true;
     }
 
-    this.fillLeftRightProfile(onLeft ? 'left' : 'right', localAngle, 'opened', 0.002);
-    this.writeSheetVerts(this.turnGeo, 0.0014, cornerLift, onLeft ? -1 : 1);
+    this.fillLeftRightProfile(onLeft ? 'left' : 'right', localAngle, 'opened', 0.0025);
+    this.writeSheetVerts(this.turnGeo, 0.0018, cornerLift, onLeft ? -1 : 1);
 
-    // Lightweight moving contact shadow beneath turning leaf
     const arch = Math.sin(ct * Math.PI);
-    this.curlShadow.visible = arch > 0.03;
+    this.curlShadow.visible = arch > 0.02;
     if (this.curlShadow.visible) {
-      this.curlShadow.material.opacity = arch * 0.55;
-      this.curlShadow.position.x = Math.cos(angle) * this.bookW * 0.45;
+      this.curlShadow.material.opacity = arch * 0.62;
+      this.curlShadow.position.x = Math.cos(angle) * this.bookW * 0.42;
     }
     this.markDirty();
   }
 
+  // Buttery critically-damped RK4 spring-sigmoid (silky lift -> wide arch -> soft cushion settle)
   stepSpring(pos, vel, target, dt) {
     const accel = (p, v) => {
-      const diff = Math.max(-2.2, Math.min(2.2, 10 * (p - target)));
-      return 34 * (2 / (1 + Math.exp(diff)) - 1) - 9.2 * v;
+      const diff = Math.max(-2.0, Math.min(2.0, 9.0 * (p - target)));
+      return 26 * (2 / (1 + Math.exp(diff)) - 1) - 8.6 * v;
     };
     const k1v = accel(pos, vel);
     const k1x = vel;
@@ -635,19 +716,22 @@ export class Book3DEngine {
     if (underL) {
       this.leftMat.map = uLTex;
       this.leftMat.needsUpdate = true;
-      this.fillLeftRightProfile('left', Math.PI * 0.22, 'closed', 0);
+      this.fillLeftRightProfile('left', Math.PI * 0.34, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
     }
     if (underR) {
       this.rightMat.map = uRTex;
       this.rightMat.needsUpdate = true;
-      this.fillLeftRightProfile('right', Math.PI * 0.22, 'closed', 0);
+      this.fillLeftRightProfile('right', Math.PI * 0.34, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
     }
 
     this.turnMesh.visible = true;
-    this.contactShadow.scale.set(this.bookW * 2.18, this.bookH * 1.14, 1);
-    this.contactShadow.position.x = 0;
+    this.gutterOverlay.visible = !!(underL && underR);
+    this.contactShadow.scale.set(this.bookW * 2.24, this.bookH * 1.18, 1);
+    this.contactShadow.position.x = 0.004;
+    this.coverBoard.scale.set(this.bookW * 2 + 0.011, 0.0024, this.bookH + 0.008);
+    this.coverBoard.position.set(0, -this.thickness * 0.65 - 0.0024, 0);
 
     const startT = isFwd ? 0.01 : 0.99;
     this.renderTurnSheetAt(startT, frontTex, backTex, 0);
@@ -661,7 +745,6 @@ export class Book3DEngine {
 
   async flipTo(targetPage, isFwd) {
     if (!this.meta || this.dragState) return;
-    // If a previous turn is still settling, commit it immediately so button clicks never drop!
     if (this.anim) {
       const prev = this.anim;
       this.anim = null;
@@ -679,7 +762,7 @@ export class Book3DEngine {
     this.anim = {
       ...session,
       targetT: isFwd ? 1 : 0,
-      v: isFwd ? 1.8 : -1.8,
+      v: isFwd ? 1.5 : -1.5,
       commit: true,
     };
     this.markDirty();
@@ -713,7 +796,7 @@ export class Book3DEngine {
         pointerDown.lastT = performance.now();
 
         if (!this.dragState.pending) {
-          this.renderTurnSheetAt(frac, this.dragState.frontTex, this.dragState.backTex, Math.sin(frac * Math.PI) * 0.18);
+          this.renderTurnSheetAt(frac, this.dragState.frontTex, this.dragState.backTex, Math.sin(frac * Math.PI) * 0.22);
           const pCenter = this.dragState.isFwd ? frac : 1 - frac;
           this.bookGroup.position.x = this.dragState.fromX + (this.dragState.toX - this.dragState.fromX) * pCenter;
         }
@@ -747,13 +830,13 @@ export class Book3DEngine {
         if (hit) {
           const lx = hit.point.x - this.bookGroup.position.x;
           const lz = hit.point.z;
-          const isRC = lx > this.bookW * 0.42 && lz > this.bookH * 0.1;
-          const isLC = lx < -this.bookW * 0.42 && lz > this.bookH * 0.1;
+          const isRC = lx > this.bookW * 0.42 && lz > this.bookH * 0.08;
+          const isLC = lx < -this.bookW * 0.42 && lz > this.bookH * 0.08;
           if (isRC && this.nextTarget() !== this.page) {
-            this.hoverSide = 1; this.hoverTarget = 0.68;
+            this.hoverSide = 1; this.hoverTarget = 0.78;
             this.canvas.style.cursor = 'grab';
           } else if (isLC && this.prevTarget() !== this.page) {
-            this.hoverSide = -1; this.hoverTarget = 0.68;
+            this.hoverSide = -1; this.hoverTarget = 0.78;
             this.canvas.style.cursor = 'grab';
           } else {
             this.hoverTarget = 0;
@@ -783,7 +866,7 @@ export class Book3DEngine {
           const fast = ds.isFwd ? ds.lastVx < -0.45 : ds.lastVx > 0.45;
           const commit = ds.isFwd ? (ds.t > 0.34 || fast) : (ds.t < 0.66 || fast);
           const targetT = commit ? (ds.isFwd ? 1 : 0) : (ds.isFwd ? 0 : 1);
-          this.anim = { ...ds, targetT, v: targetT > ds.t ? 1.5 : -1.5, commit };
+          this.anim = { ...ds, targetT, v: targetT > ds.t ? 1.3 : -1.3, commit };
           this.markDirty();
         }
       } else if (pointerDown && !moved && this.scale <= 1.02 && !this.anim) {
@@ -817,17 +900,16 @@ export class Book3DEngine {
 
       if (this.anim) {
         const a = this.anim;
-        // 2 RK4 sub-steps keep spring rock-solid with minimal CPU cost
         for (let s = 0; s < 2; s++) {
           [a.t, a.v] = this.stepSpring(a.t, a.v, a.targetT, dt * 0.5);
         }
         const ct = Math.max(0.001, Math.min(0.999, a.t));
-        this.renderTurnSheetAt(ct, a.frontTex, a.backTex, Math.sin(ct * Math.PI) * 0.14);
+        this.renderTurnSheetAt(ct, a.frontTex, a.backTex, Math.sin(ct * Math.PI) * 0.16);
         const prog = a.isFwd ? ct : 1 - ct;
         this.bookGroup.position.x = a.fromX + (a.toX - a.fromX) * prog;
         needsRender = true;
 
-        if (Math.abs(a.targetT - a.t) < 0.006 && Math.abs(a.v) < 0.08) {
+        if (Math.abs(a.targetT - a.t) < 0.005 && Math.abs(a.v) < 0.07) {
           const finished = this.anim;
           this.anim = null;
           this.turnMesh.visible = false;
@@ -842,9 +924,9 @@ export class Book3DEngine {
       } else if (!this.dragState && this.meta) {
         const diff = this.hoverTarget - this.hoverHeight;
         if (Math.abs(diff) > 0.004) {
-          this.hoverHeight += diff * Math.min(1, dt * 12);
+          this.hoverHeight += diff * Math.min(1, dt * 11);
           const isOpen = this.leftMesh.visible && this.rightMesh.visible;
-          const restA = isOpen ? Math.PI * 0.22 : 0;
+          const restA = isOpen ? Math.PI * 0.34 : 0;
           if (this.hoverSide > 0 && this.rightMesh.visible) {
             this.fillLeftRightProfile('right', restA, 'closed', 0);
             this.writeSheetVerts(this.rightGeo, 0, this.hoverHeight, 1);
