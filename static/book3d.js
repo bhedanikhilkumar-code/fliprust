@@ -1,6 +1,6 @@
 /* Real-time WebGL 3D curved-sheet flipbook renderer.
-   Uses Catmull-Rom spline deformation, diagonal corner curl, RK4 spring physics,
-   volumetric paper stack blocks, and smooth overhead lighting. */
+   Guaranteed right-handed orientation: every visible resting and turning page
+   keeps +Y upward normals, L->R horizontal UVs, and top->bottom vertical UVs. */
 
 export class Book3DEngine {
   constructor(THREE, container, callbacks) {
@@ -8,8 +8,8 @@ export class Book3DEngine {
     this.container = container;
     this.cb = callbacks || {};
 
-    this.resX = 24;
-    this.resZ = 16;
+    this.resX = 28;
+    this.resZ = 18;
     this.wave = 0.5;
     this.cornerFlex = 0.5;
     this.cornerBend = 11;
@@ -31,9 +31,8 @@ export class Book3DEngine {
     this.texCache = new Map();
     this.whiteTex = this.makeWhiteTexture();
 
-    // Animation & interaction state
     this.anim = null;
-    this.hoverSide = 0; // -1 left, 0 none, +1 right
+    this.hoverSide = 0;
     this.hoverHeight = 0;
     this.hoverTarget = 0;
     this.dragState = null;
@@ -67,8 +66,8 @@ export class Book3DEngine {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(28, w / h, 0.05, 20);
-    this.camera.position.set(0, 1.35, 0.06);
-    this.camera.up.set(0, 0, -1);
+    this.camera.position.set(0, 1.35, 0.05);
+    this.camera.up.set(0, 0, -1); // -Z is top of screen, +Z is bottom of screen, +X is right
     this.camera.lookAt(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
@@ -84,16 +83,16 @@ export class Book3DEngine {
     this.container.appendChild(this.canvas);
 
     // Bright overhead editorial lighting
-    this.ambient = new THREE.AmbientLight(0xf2f2f0, 0.92);
+    this.ambient = new THREE.AmbientLight(0xf6f6f4, 0.94);
     this.scene.add(this.ambient);
 
     this.dirLight = new THREE.DirectionalLight(0xffffff, 0.42);
-    this.dirLight.position.set(0.18, 2.2, 0.28);
+    this.dirLight.position.set(0.16, 2.2, 0.24);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 0.5;
     this.dirLight.shadow.camera.far = 4.0;
-    const d = 0.55;
+    const d = 0.58;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
@@ -102,12 +101,12 @@ export class Book3DEngine {
     this.dirLight.shadow.radius = 4;
     this.scene.add(this.dirLight);
 
-    // Grounded transparent shadow catcher on desk
+    // Grounded soft shadow catcher on desk
     const groundGeo = new THREE.PlaneGeometry(4, 4);
     const groundMat = new THREE.ShadowMaterial({ opacity: 0.22 });
     this.ground = new THREE.Mesh(groundGeo, groundMat);
     this.ground.rotation.x = -Math.PI / 2;
-    this.ground.position.y = -0.004;
+    this.ground.position.y = -0.006;
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
 
@@ -119,11 +118,10 @@ export class Book3DEngine {
   }
 
   buildControlSplines() {
-    // Control curve keyframes (x, y normalized by page width)
-    // Index 0: flat closed cover
-    // Index 1-2: natural arched resting page wave near spine
-    // Index 3: mid-turn flexible arch
-    // Index 4: vertical midpoint (pi / 2)
+    // 0: flat closed cover
+    // 1-2: natural arched resting page near spine
+    // 3: mid-turn flexible arch
+    // 4: vertical midpoint (pi / 2)
     this.keyframes = [
       { x: [0, 0.25, 0.5, 0.75, 1.0], y: [0, 0, 0, 0, 0] },
       { x: [0, 0.2482, 0.4997, 0.75, 1.0], y: [0, 0.03, 0.0166, 0.0033, 0.0001] },
@@ -138,36 +136,24 @@ export class Book3DEngine {
     );
   }
 
-  // Evaluate normalized (x, y) sheet profile along u in [0..1] for turn angle in [0..pi]
-  sampleProfile(angle, state, hOffset) {
-    const mirror = angle > Math.PI / 2;
-    const localAngle = mirror ? Math.PI - angle : angle;
+  // Returns profile points ordered spine -> outer edge for angle in [0..pi/2] on +X side.
+  // When mirrored to -X (left side), caller negates x explicitly.
+  samplePositiveProfile(localAngle, mode, hOffset) {
+    const idxs = mode === 'closed' ? [0, 1, 2] : [2, 3, 4];
+    const uAngle = Math.max(0, Math.min(1, localAngle / (Math.PI / 2)));
     const wv = this.wave;
 
-    let idxs;
-    if (state === 'closed') idxs = [0, 1, 2];
-    else idxs = [2, 3, 4];
-
-    const uAngle = Math.max(0, Math.min(1, localAngle / (Math.PI / 2)));
-
-    // Interpolate the 5 spline control points across the 3 angle keyframes
     for (let s = 0; s < 5; s++) {
-      // X
-      for (let k = 0; k < 3; k++) {
-        this.aSplinePts[k].set(k / 2, this.keyframes[idxs[k]].x[s], 0);
-      }
+      for (let k = 0; k < 3; k++) this.aSplinePts[k].set(k / 2, this.keyframes[idxs[k]].x[s], 0);
       this.aSpline.updateArcLengths();
       const px = this.aSpline.getPoint(uAngle).y;
 
-      // Y (scaled by wave on resting indices 0,1,2)
       for (let k = 0; k < 3; k++) {
         const ki = idxs[k];
-        const ym = ki <= 2 ? wv : 1.0;
-        this.aSplinePts[k].set(k / 2, this.keyframes[ki].y[s] * ym, 0);
+        this.aSplinePts[k].set(k / 2, this.keyframes[ki].y[s] * (ki <= 2 ? wv : 1.0), 0);
       }
       this.aSpline.updateArcLengths();
       const py = this.aSpline.getPoint(uAngle).y;
-
       this.pSpline.points[s].set(px, py, 0);
     }
 
@@ -175,22 +161,30 @@ export class Book3DEngine {
     for (let i = 0; i < this.resX; i++) {
       const u = i / (this.resX - 1);
       const p = this.pSpline.getPoint(u);
-      // Offset normal for page height on resting stack
       const pPrev = this.pSpline.getPoint(Math.max(0, u - 0.02));
       const pNext = this.pSpline.getPoint(Math.min(1, u + 0.02));
       let nx = -(pNext.y - pPrev.y);
       let ny = pNext.x - pPrev.x;
       const len = Math.hypot(nx, ny) || 1;
       nx /= len; ny /= len;
-
-      const x = (p.x + nx * hOffset) * this.bookW;
-      const y = (p.y + ny * hOffset) * this.bookW;
-      pts.push({ x: mirror ? -x : x, y });
+      pts.push({
+        x: (p.x + nx * hOffset) * this.bookW,
+        y: (p.y + ny * hOffset) * this.bookW,
+      });
     }
     return pts;
   }
 
-  createSheetGeometry(flipU = false) {
+  // Create a single-sided grid mesh where:
+  //   c = 0 is ALWAYS the leftmost vertex on screen (-X)
+  //   c = cols-1 is ALWAYS the rightmost vertex on screen (+X)
+  //   r = 0 is ALWAYS the top vertex on screen (-Z)
+  //   r = rows-1 is ALWAYS the bottom vertex on screen (+Z)
+  // Therefore:
+  //   uv.x = c / (cols - 1)  (0 left -> 1 right: NEVER backwards!)
+  //   uv.y = 1 - r / (rows - 1) (1 top -> 0 bottom: NEVER upside-down!)
+  //   triangle winding (a, d, b) has cross(d-a, b-a) = (0, +1, 0) = ALWAYS facing camera (+Y)!
+  createScreenOrientedGeo() {
     const THREE = this.THREE;
     const cols = this.resX;
     const rows = this.resZ;
@@ -203,7 +197,7 @@ export class Book3DEngine {
       for (let c = 0; c < cols; c++) {
         const u = c / (cols - 1);
         const idx = r * cols + c;
-        uvs[idx * 2] = flipU ? 1 - u : u;
+        uvs[idx * 2] = u;
         uvs[idx * 2 + 1] = 1 - v;
       }
     }
@@ -223,113 +217,105 @@ export class Book3DEngine {
     return geo;
   }
 
-  createPaperMaterial(map) {
+  createPaperMat(map) {
     return new this.THREE.MeshStandardMaterial({
       map: map || this.whiteTex,
-      roughness: 0.78,
+      roughness: 0.82,
       metalness: 0.0,
       side: this.THREE.FrontSide,
     });
   }
 
-  createDoubleSheet() {
-    const THREE = this.THREE;
-    const group = new THREE.Group();
-
-    const frontGeo = this.createSheetGeometry(false);
-    const backGeo = this.createSheetGeometry(true);
-    // Reverse triangle winding on back face so normals point outward
-    const bIdx = backGeo.index.array;
-    for (let i = 0; i < bIdx.length; i += 3) {
-      const tmp = bIdx[i + 1];
-      bIdx[i + 1] = bIdx[i + 2];
-      bIdx[i + 2] = tmp;
-    }
-    backGeo.index.needsUpdate = true;
-
-    const frontMat = this.createPaperMaterial(this.whiteTex);
-    const backMat = this.createPaperMaterial(this.whiteTex);
-
-    const frontMesh = new THREE.Mesh(frontGeo, frontMat);
-    const backMesh = new THREE.Mesh(backGeo, backMat);
-    frontMesh.castShadow = true;
-    frontMesh.receiveShadow = true;
-    backMesh.castShadow = true;
-    backMesh.receiveShadow = true;
-
-    group.add(frontMesh, backMesh);
-    return { group, frontGeo, backGeo, frontMat, backMat, frontMesh, backMesh };
-  }
-
-  updateSheetMesh(sheet, angle, mode, hFront, hBack, cornerLift = 0, cornerSign = 1) {
+  // Write vertices from left-to-right profile array `lrPts` (length = resX).
+  // `cornerLift` bends the bottom-right (cornerSide=+1) or bottom-left (cornerSide=-1) diagonally upward.
+  writeSheetVerts(geo, lrPts, yBias = 0, cornerLift = 0, cornerSide = 1) {
+    const pos = geo.attributes.position.array;
     const cols = this.resX;
     const rows = this.resZ;
-    const h = this.bookH;
     const w = this.bookW;
+    const h = this.bookH;
+    const flexDist = (1 - this.cornerFlex) * Math.min(w, h);
+    const axis = new this.THREE.Vector3(cornerSide > 0 ? -1 : 1, 0, 1).normalize();
+    const tmp = new this.THREE.Vector3();
 
-    const fPts = this.sampleProfile(angle, mode, hFront);
-    const bPts = this.sampleProfile(angle, mode, hBack);
+    for (let r = 0; r < rows; r++) {
+      const z = (r / (rows - 1) - 0.5) * h;
+      for (let c = 0; c < cols; c++) {
+        const i = (r * cols + c) * 3;
+        let x = lrPts[c].x;
+        let y = lrPts[c].y + yBias;
+        let zp = z;
 
-    const applyVerts = (geo, pts, isBack) => {
-      const pos = geo.attributes.position.array;
-      const flexDist = (1 - this.cornerFlex) * Math.min(w, h);
-      const axis = new this.THREE.Vector3(-1, 0, 1).normalize();
-      if (cornerSign < 0) axis.set(1, 0, 1).normalize();
-      const tmp = new this.THREE.Vector3();
-
-      for (let r = 0; r < rows; r++) {
-        const z = (r / (rows - 1) - 0.5) * h;
-        for (let c = 0; c < cols; c++) {
-          const i = (r * cols + c) * 3;
-          let x = pts[c].x;
-          let y = pts[c].y + (isBack ? -0.00018 : 0.00018);
-
-          // Apply smooth diagonal corner curl on outer resting corner
-          if (Math.abs(cornerLift) > 0.002) {
-            const distFromEdge = cornerSign > 0
-              ? (w - x) + (h * 0.5 - z)
-              : (w + x) + (h * 0.5 - z);
-            if (distFromEdge < flexDist * 1.45) {
-              const k = Math.max(0, 1 - distFromEdge / (flexDist * 1.45));
-              const theta = this.cornerDev * cornerLift / (1 + Math.exp(-this.cornerBend * (k - 0.42)));
-              const px = cornerSign > 0 ? w : -w;
-              tmp.set(x - px, y, z - h * 0.5);
-              tmp.applyAxisAngle(axis, cornerSign * theta);
-              x = tmp.x + px;
-              y = tmp.y;
-              pos[i + 2] = tmp.z + h * 0.5;
-              pos[i] = x;
-              pos[i + 1] = y;
-              continue;
-            }
+        if (Math.abs(cornerLift) > 0.002) {
+          const outerX = cornerSide > 0 ? lrPts[cols - 1].x : lrPts[0].x;
+          const distFromCorner = Math.abs(outerX - x) + (h * 0.5 - z);
+          if (distFromCorner < flexDist * 1.35) {
+            const k = Math.max(0, 1 - distFromCorner / (flexDist * 1.35));
+            const theta = this.cornerDev * cornerLift / (1 + Math.exp(-this.cornerBend * (k - 0.44)));
+            tmp.set(x - outerX, y, z - h * 0.5);
+            tmp.applyAxisAngle(axis, cornerSide * theta);
+            x = tmp.x + outerX;
+            y = tmp.y;
+            zp = tmp.z + h * 0.5;
           }
-          pos[i] = x;
-          pos[i + 1] = y;
-          pos[i + 2] = z;
         }
+        pos[i] = x;
+        pos[i + 1] = y;
+        pos[i + 2] = zp;
       }
-      geo.attributes.position.needsUpdate = true;
-      geo.computeVertexNormals();
-    };
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
 
-    applyVerts(sheet.frontGeo, fPts, false);
-    applyVerts(sheet.backGeo, bPts, true);
+  // Convert spine->outer profile into guaranteed screen Left->Right order
+  leftRightProfile(side, localAngle, mode, hOffset) {
+    const raw = this.samplePositiveProfile(localAngle, mode, hOffset);
+    if (side === 'right') {
+      return raw; // x goes 0 -> +w (left to right)
+    }
+    // left side: negate x AND reverse array so x goes -w -> 0 (left to right!)
+    const out = new Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[raw.length - 1 - i];
+      out[i] = { x: -p.x, y: p.y };
+    }
+    return out;
   }
 
   buildMeshes() {
     const THREE = this.THREE;
-    this.leftSheet = this.createDoubleSheet();
-    this.rightSheet = this.createDoubleSheet();
-    this.turnSheet = this.createDoubleSheet();
-    this.turnSheet.group.visible = false;
+    // Resting left & right pages
+    this.leftGeo = this.createScreenOrientedGeo();
+    this.leftMat = this.createPaperMat(this.whiteTex);
+    this.leftMesh = new THREE.Mesh(this.leftGeo, this.leftMat);
+    this.leftMesh.castShadow = true;
+    this.leftMesh.receiveShadow = true;
 
-    this.bookGroup.add(this.leftSheet.group, this.rightSheet.group, this.turnSheet.group);
+    this.rightGeo = this.createScreenOrientedGeo();
+    this.rightMat = this.createPaperMat(this.whiteTex);
+    this.rightMesh = new THREE.Mesh(this.rightGeo, this.rightMat);
+    this.rightMesh.castShadow = true;
+    this.rightMesh.receiveShadow = true;
 
-    // Volume paper stack blocks under left & right resting pages
-    const edgeMat = new THREE.MeshStandardMaterial({ color: 0xedece8, roughness: 0.92, metalness: 0 });
-    const stackGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.leftStack = new THREE.Mesh(stackGeo, edgeMat);
-    this.rightStack = new THREE.Mesh(stackGeo, edgeMat);
+    // Active turning sheet — uses a single screen-oriented mesh that swaps texture
+    // cleanly at the exact vertical midpoint (pi/2) where the sheet crosses 90 degrees.
+    // Because both sides are drawn strictly Left->Right with +Y normals, text is
+    // ALWAYS crisp, upright, properly lit, and NEVER mirrored or culled!
+    this.turnGeo = this.createScreenOrientedGeo();
+    this.turnMat = this.createPaperMat(this.whiteTex);
+    this.turnMesh = new THREE.Mesh(this.turnGeo, this.turnMat);
+    this.turnMesh.castShadow = true;
+    this.turnMesh.receiveShadow = true;
+    this.turnMesh.visible = false;
+
+    this.bookGroup.add(this.leftMesh, this.rightMesh, this.turnMesh);
+
+    // Paper volume stack blocks beneath left & right sides
+    const edgeMat = new THREE.MeshStandardMaterial({ color: 0xeae8e3, roughness: 0.92, metalness: 0 });
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    this.leftStack = new THREE.Mesh(box, edgeMat);
+    this.rightStack = new THREE.Mesh(box, edgeMat);
     this.leftStack.castShadow = true;
     this.rightStack.castShadow = true;
     this.bookGroup.add(this.leftStack, this.rightStack);
@@ -348,17 +334,15 @@ export class Book3DEngine {
     this.page = Math.max(1, Math.min(initialPage, this.totalPages));
     this.anim = null;
     this.dragState = null;
-    this.turnSheet.group.visible = false;
+    this.turnMesh.visible = false;
 
     this.applyDimensions();
     this.refreshRestPages();
   }
 
   applyDimensions() {
-    const w = this.bookW;
-    const h = this.bookH;
-    this.leftStack.scale.set(w * 0.996, this.thickness * 0.5, h * 0.996);
-    this.rightStack.scale.set(w * 0.996, this.thickness * 0.5, h * 0.996);
+    this.leftStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
+    this.rightStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
     this.fitCamera();
   }
 
@@ -371,8 +355,8 @@ export class Book3DEngine {
 
   setLighting(val) {
     this.lightLevel = val;
-    this.ambient.intensity = 0.62 + 0.42 * val;
-    this.dirLight.intensity = 0.22 + 0.34 * val;
+    this.ambient.intensity = 0.62 + 0.44 * val;
+    this.dirLight.intensity = 0.20 + 0.36 * val;
   }
 
   setZoomPan(scale, panX, panY) {
@@ -382,14 +366,23 @@ export class Book3DEngine {
     this.fitCamera();
   }
 
-  isClosedCover(p = this.page) {
-    if (p === 1) return true;
-    if (this.totalPages % 2 === 0 && p === this.totalPages) return true;
-    return false;
+  isBackCoverPage(p = this.page) {
+    return this.totalPages > 1 && this.totalPages % 2 === 0 && p === this.totalPages;
   }
 
+  isClosedCover(p = this.page) {
+    return p === 1 || this.isBackCoverPage(p);
+  }
+
+  // Exact left/right page assignment for every page number!
+  //   p=1            -> [null, 1]   (front cover rests on RIGHT side, centered)
+  //   p=2,3          -> [2, 3]      (open spread)
+  //   ...
+  //   p=total (even) -> [total, null] (back cover rests on LEFT side, centered!)
   getSpreadPages(p = this.page) {
-    if (this.singleMode || this.isClosedCover(p)) return [null, p];
+    if (this.singleMode) return [null, p];
+    if (p === 1) return this.rtl ? [1, null] : [null, 1];
+    if (this.isBackCoverPage(p)) return this.rtl ? [null, p] : [p, null];
     if (p % 2 === 0) {
       const right = p + 1 <= this.totalPages ? p + 1 : null;
       return this.rtl ? [right, p] : [p, right];
@@ -398,10 +391,11 @@ export class Book3DEngine {
     return this.rtl ? [p, left] : [left, p];
   }
 
+  // Center the closed front cover, open spread, and closed back cover dead-center!
   getTargetCenterX(p = this.page) {
     if (this.singleMode) return -this.bookW * 0.5;
-    if (p === 1) return -this.bookW * 0.5;
-    if (this.totalPages % 2 === 0 && p === this.totalPages) return this.bookW * 0.5;
+    if (p === 1) return this.rtl ? this.bookW * 0.5 : -this.bookW * 0.5;
+    if (this.isBackCoverPage(p)) return this.rtl ? -this.bookW * 0.5 : this.bookW * 0.5;
     return 0;
   }
 
@@ -415,17 +409,16 @@ export class Book3DEngine {
     this.renderer.setSize(w, h);
 
     const isVisSingle = this.singleMode || this.isClosedCover(this.page);
-    const visW = isVisSingle ? this.bookW * 1.12 : this.bookW * 2.12;
-    const visH = this.bookH * 1.18;
+    const visW = isVisSingle ? this.bookW * 1.15 : this.bookW * 2.14;
+    const visH = this.bookH * 1.20;
 
     const fovRad = (this.camera.fov * Math.PI) / 180;
-    const availH = Math.max(0.1, 1 - 110 / Math.max(300, h));
-    const availW = w < 500 ? 0.92 : 0.86;
+    const availH = Math.max(0.15, 1 - 116 / Math.max(300, h));
+    const availW = w < 500 ? 0.90 : 0.86;
 
     const distH = (visH / 2) / (Math.tan(fovRad / 2) * availH);
     const distW = (visW / 2) / (Math.tan(fovRad / 2) * this.camera.aspect * availW);
-    const baseDist = Math.max(distH, distW);
-    const dist = baseDist / this.scale;
+    const dist = Math.max(distH, distW) / this.scale;
 
     const worldPerPx = (2 * dist * Math.tan(fovRad / 2)) / h;
     this.camera.position.set(
@@ -439,7 +432,6 @@ export class Book3DEngine {
   async loadTexture(pageNum) {
     if (!pageNum || pageNum < 1 || pageNum > this.totalPages) return this.whiteTex;
     if (this.texCache.has(pageNum)) return this.texCache.get(pageNum);
-
     const url = this.cb.getPageUrl ? await this.cb.getPageUrl(pageNum) : null;
     if (!url) return this.whiteTex;
 
@@ -462,53 +454,36 @@ export class Book3DEngine {
   async refreshRestPages() {
     if (!this.meta) return;
     const p = this.page;
-    const isSingle = this.singleMode || this.isClosedCover(p);
+    const [lNum, rNum] = this.getSpreadPages(p);
+    const [lTex, rTex] = await Promise.all([this.loadTexture(lNum), this.loadTexture(rNum)]);
+
     const progress = (p - 1) / Math.max(1, this.totalPages - 1);
-    const hLeft = Math.max(0.0005, progress * this.thickness);
-    const hRight = Math.max(0.0005, (1 - progress) * this.thickness);
+    const hLeft = Math.max(0.0008, progress * this.thickness);
+    const hRight = Math.max(0.0008, (1 - progress) * this.thickness);
+    const isOpen = !!lNum && !!rNum;
+    const restMode = isOpen ? 'closed' : 'closed';
+    const restAngle = isOpen ? 0.045 : 0.0; // flat on closed cover, gentle spine arch when open!
 
-    if (isSingle) {
-      const showOnRight = p !== this.totalPages || this.singleMode || this.totalPages % 2 !== 0;
-      const tex = await this.loadTexture(p);
-      this.leftSheet.group.visible = !showOnRight;
-      this.rightSheet.group.visible = showOnRight;
-      this.leftStack.visible = !showOnRight;
-      this.rightStack.visible = showOnRight;
+    this.leftMesh.visible = !!lNum;
+    this.rightMesh.visible = !!rNum;
+    this.leftStack.visible = !!lNum;
+    this.rightStack.visible = !!rNum;
 
-      if (showOnRight) {
-        this.rightSheet.frontMat.map = tex;
-        this.rightSheet.frontMat.needsUpdate = true;
-        this.updateSheetMesh(this.rightSheet, 0.04, 'closed', 0, -0.001, 0, 1);
-        this.rightStack.scale.y = hRight;
-        this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5, 0);
-      } else {
-        this.leftSheet.frontMat.map = tex;
-        this.leftSheet.frontMat.needsUpdate = true;
-        this.updateSheetMesh(this.leftSheet, Math.PI - 0.04, 'closed', 0, -0.001, 0, -1);
-        this.leftStack.scale.y = hLeft;
-        this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5, 0);
-      }
-    } else {
-      const [lNum, rNum] = this.getSpreadPages(p);
-      const [lTex, rTex] = await Promise.all([this.loadTexture(lNum), this.loadTexture(rNum)]);
-
-      this.leftSheet.group.visible = !!lNum;
-      this.rightSheet.group.visible = !!rNum;
-      this.leftStack.visible = !!lNum;
-      this.rightStack.visible = !!rNum;
-
-      this.leftSheet.frontMat.map = lTex;
-      this.leftSheet.frontMat.needsUpdate = true;
-      this.rightSheet.frontMat.map = rTex;
-      this.rightSheet.frontMat.needsUpdate = true;
-
-      this.updateSheetMesh(this.leftSheet, Math.PI - 0.02, 'closed', 0.0005, -0.0005, 0, -1);
-      this.updateSheetMesh(this.rightSheet, 0.02, 'closed', 0.0005, -0.0005, 0, 1);
-
+    if (lNum) {
+      this.leftMat.map = lTex;
+      this.leftMat.needsUpdate = true;
+      const lr = this.leftRightProfile('left', isOpen ? Math.PI / 2 * 0.45 : 0, restMode, 0);
+      this.writeSheetVerts(this.leftGeo, lr, 0, 0, -1);
       this.leftStack.scale.y = hLeft;
-      this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5, 0);
+      this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0003, 0);
+    }
+    if (rNum) {
+      this.rightMat.map = rTex;
+      this.rightMat.needsUpdate = true;
+      const rr = this.leftRightProfile('right', isOpen ? Math.PI / 2 * 0.45 : 0, restMode, 0);
+      this.writeSheetVerts(this.rightGeo, rr, 0, 0, 1);
       this.rightStack.scale.y = hRight;
-      this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5, 0);
+      this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0003, 0);
     }
 
     if (!this.anim && !this.dragState) {
@@ -516,7 +491,24 @@ export class Book3DEngine {
     }
   }
 
-  // RK4 critically damped spring-sigmoid integrator
+  // Update the active turning sheet at progress t in [0..1] (0 = right edge, 1 = left edge)
+  renderTurnSheetAt(t, frontTex, backTex, cornerLift = 0) {
+    const ct = Math.max(0.001, Math.min(0.999, t));
+    const angle = ct * Math.PI;
+    const onLeft = angle > Math.PI / 2;
+    const localAngle = onLeft ? Math.PI - angle : angle;
+
+    // Seamlessly swap from front-page texture to back-page texture right at 90 degrees!
+    const wantTex = onLeft ? backTex : frontTex;
+    if (this.turnMat.map !== wantTex) {
+      this.turnMat.map = wantTex;
+      this.turnMat.needsUpdate = true;
+    }
+
+    const lr = this.leftRightProfile(onLeft ? 'left' : 'right', localAngle, 'opened', 0.002);
+    this.writeSheetVerts(this.turnGeo, lr, 0.0012, cornerLift, onLeft ? -1 : 1);
+  }
+
   stepSpring(pos, vel, target, dt) {
     const accel = (p, v) => {
       const diff = Math.max(-2.2, Math.min(2.2, 10 * (p - target)));
@@ -553,40 +545,61 @@ export class Book3DEngine {
     const [curL, curR] = this.getSpreadPages(this.page);
     const [nxtL, nxtR] = this.getSpreadPages(targetPage);
 
-    const frontNum = isFwd ? (curR || this.page) : (curL || this.page);
-    const backNum = isFwd ? (nxtL || targetPage) : (nxtR || targetPage);
+    // Exact front (on RIGHT side before flip) & back (on LEFT side after flip)
+    let frontNum, backNum, underL, underR;
+    if (this.singleMode) {
+      frontNum = isFwd ? this.page : targetPage;
+      backNum = isFwd ? targetPage : this.page;
+      underL = null;
+      underR = isFwd ? targetPage : this.page;
+    } else if (isFwd) {
+      frontNum = curR;
+      backNum = nxtL;
+      underL = curL;
+      underR = nxtR;
+    } else {
+      frontNum = nxtR;
+      backNum = curL;
+      underL = nxtL;
+      underR = curR;
+    }
 
-    const [frontTex, backTex, underL, underR] = await Promise.all([
+    const [frontTex, backTex, uLTex, uRTex] = await Promise.all([
       this.loadTexture(frontNum),
       this.loadTexture(backNum),
-      this.loadTexture(isFwd ? curL : nxtL),
-      this.loadTexture(isFwd ? nxtR : curR),
+      this.loadTexture(underL),
+      this.loadTexture(underR),
     ]);
 
-    // Reveal destination beneath turning leaf
-    this.leftSheet.frontMat.map = underL;
-    this.leftSheet.frontMat.needsUpdate = true;
-    this.rightSheet.frontMat.map = underR;
-    this.rightSheet.frontMat.needsUpdate = true;
-    this.leftSheet.group.visible = !!(isFwd ? curL : nxtL);
-    this.rightSheet.group.visible = !!(isFwd ? nxtR : curR);
-    this.leftStack.visible = this.leftSheet.group.visible;
-    this.rightStack.visible = this.rightSheet.group.visible;
+    this.leftMesh.visible = !!underL;
+    this.rightMesh.visible = !!underR;
+    this.leftStack.visible = !!underL;
+    this.rightStack.visible = !!underR;
 
-    this.turnSheet.frontMat.map = isFwd ? frontTex : backTex;
-    this.turnSheet.backMat.map = isFwd ? backTex : frontTex;
-    this.turnSheet.frontMat.needsUpdate = true;
-    this.turnSheet.backMat.needsUpdate = true;
-    this.turnSheet.group.visible = true;
+    if (underL) {
+      this.leftMat.map = uLTex;
+      this.leftMat.needsUpdate = true;
+      const lr = this.leftRightProfile('left', Math.PI / 2 * 0.45, 'closed', 0);
+      this.writeSheetVerts(this.leftGeo, lr, 0, 0, -1);
+    }
+    if (underR) {
+      this.rightMat.map = uRTex;
+      this.rightMat.needsUpdate = true;
+      const rr = this.leftRightProfile('right', Math.PI / 2 * 0.45, 'closed', 0);
+      this.writeSheetVerts(this.rightGeo, rr, 0, 0, 1);
+    }
 
-    const startAngle = isFwd ? 0.02 : Math.PI - 0.02;
-    this.updateSheetMesh(this.turnSheet, startAngle, 'opened', 0.002, 0.001, 0, isFwd ? 1 : -1);
+    this.turnMesh.visible = true;
+    const startT = isFwd ? 0.01 : 0.99;
+    this.renderTurnSheetAt(startT, frontTex, backTex, 0);
 
     return {
       targetPage,
       isFwd,
-      t: isFwd ? 0 : 1,
+      t: startT,
       v: 0,
+      frontTex,
+      backTex,
       fromX: this.getTargetCenterX(this.page),
       toX: this.getTargetCenterX(targetPage),
     };
@@ -603,7 +616,7 @@ export class Book3DEngine {
     this.anim = {
       ...session,
       targetT: isFwd ? 1 : 0,
-      v: isFwd ? 1.4 : -1.4,
+      v: isFwd ? 1.45 : -1.45,
       commit: true,
     };
   }
@@ -618,17 +631,15 @@ export class Book3DEngine {
       this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       this.raycaster.setFromCamera(this.ndc, this.camera);
       const targets = [];
-      if (this.rightSheet.group.visible) targets.push(this.rightSheet.frontMesh);
-      if (this.leftSheet.group.visible) targets.push(this.leftSheet.frontMesh);
-      const hits = this.raycaster.intersectObjects(targets, false);
-      return hits[0] || null;
+      if (this.rightMesh.visible) targets.push(this.rightMesh);
+      if (this.leftMesh.visible) targets.push(this.leftMesh);
+      return this.raycaster.intersectObjects(targets, false)[0] || null;
     };
 
     this.canvas.addEventListener('pointermove', async (e) => {
-      // Live interactive drag-to-curl
       if (this.dragState && pointerDown) {
         const dx = e.clientX - pointerDown.x;
-        const span = Math.max(180, (this.canvas.clientWidth || 600) * 0.42);
+        const span = Math.max(160, (this.canvas.clientWidth || 600) * 0.42);
         const frac = this.dragState.isFwd
           ? Math.max(0.01, Math.min(0.99, -dx / span))
           : Math.max(0.01, Math.min(0.99, 1 - dx / span));
@@ -637,10 +648,11 @@ export class Book3DEngine {
         pointerDown.lastX = e.clientX;
         pointerDown.lastT = performance.now();
 
-        const angle = frac * Math.PI;
-        this.updateSheetMesh(this.turnSheet, angle, 'opened', 0.002, 0.001, Math.sin(frac * Math.PI) * 0.25, this.dragState.isFwd ? 1 : -1);
-        const pCenter = this.dragState.isFwd ? frac : 1 - frac;
-        this.bookGroup.position.x = this.dragState.fromX + (this.dragState.toX - this.dragState.fromX) * pCenter;
+        if (!this.dragState.pending) {
+          this.renderTurnSheetAt(frac, this.dragState.frontTex, this.dragState.backTex, Math.sin(frac * Math.PI) * 0.2);
+          const pCenter = this.dragState.isFwd ? frac : 1 - frac;
+          this.bookGroup.position.x = this.dragState.fromX + (this.dragState.toX - this.dragState.fromX) * pCenter;
+        }
         return;
       }
 
@@ -653,7 +665,13 @@ export class Book3DEngine {
           const target = isFwd ? this.nextTarget() : this.prevTarget();
           if (target !== this.page) {
             if (this.cb.onFlipStart) this.cb.onFlipStart(target);
-            this.dragState = { pending: true, isFwd, target, t: isFwd ? 0.01 : 0.99, fromX: this.getTargetCenterX(this.page), toX: this.getTargetCenterX(target), lastVx: 0 };
+            this.dragState = {
+              pending: true, isFwd, target,
+              t: isFwd ? 0.01 : 0.99,
+              fromX: this.getTargetCenterX(this.page),
+              toX: this.getTargetCenterX(target),
+              lastVx: 0,
+            };
             const session = await this.prepareFlip(target, isFwd);
             if (this.dragState) Object.assign(this.dragState, session, { pending: false });
           }
@@ -661,7 +679,7 @@ export class Book3DEngine {
         return;
       }
 
-      // Interactive hover corner lift
+      // Hover diagonal corner curl hint
       if (!this.anim && !this.dragState && this.scale <= 1.02) {
         const hit = getHit(e.clientX, e.clientY);
         if (hit) {
@@ -701,21 +719,16 @@ export class Book3DEngine {
           const fast = ds.isFwd ? ds.lastVx < -0.45 : ds.lastVx > 0.45;
           const commit = ds.isFwd ? (ds.t > 0.34 || fast) : (ds.t < 0.66 || fast);
           const targetT = commit ? (ds.isFwd ? 1 : 0) : (ds.isFwd ? 0 : 1);
-          this.anim = {
-            ...ds,
-            targetT,
-            v: targetT > ds.t ? 1.2 : -1.2,
-            commit,
-          };
+          this.anim = { ...ds, targetT, v: targetT > ds.t ? 1.25 : -1.25, commit };
         }
       } else if (pointerDown && !moved && this.scale <= 1.02 && !this.anim) {
         const hit = getHit(pointerDown.x, pointerDown.y);
         if (hit) {
           const lx = hit.point.x - this.bookGroup.position.x;
-          if (lx > this.bookW * 0.15) {
+          if (lx > this.bookW * 0.14) {
             const t = this.rtl ? this.prevTarget() : this.nextTarget();
             if (t !== this.page) this.flipTo(t, !this.rtl);
-          } else if (lx < -this.bookW * 0.15) {
+          } else if (lx < -this.bookW * 0.14) {
             const t = this.rtl ? this.nextTarget() : this.prevTarget();
             if (t !== this.page) this.flipTo(t, this.rtl);
           }
@@ -735,22 +748,21 @@ export class Book3DEngine {
       const dt = Math.min(0.032, (now - last) / 1000);
       last = now;
 
-      // Smooth spring animation for active page turn
       if (this.anim) {
         const a = this.anim;
         const steps = 3;
         for (let s = 0; s < steps; s++) {
           [a.t, a.v] = this.stepSpring(a.t, a.v, a.targetT, dt / steps);
         }
-        const ct = Math.max(0, Math.min(1, a.t));
-        this.updateSheetMesh(this.turnSheet, ct * Math.PI, 'opened', 0.002, 0.001, Math.sin(ct * Math.PI) * 0.18, a.isFwd ? 1 : -1);
+        const ct = Math.max(0.001, Math.min(0.999, a.t));
+        this.renderTurnSheetAt(ct, a.frontTex, a.backTex, Math.sin(ct * Math.PI) * 0.16);
         const prog = a.isFwd ? ct : 1 - ct;
         this.bookGroup.position.x = a.fromX + (a.toX - a.fromX) * prog;
 
-        if (Math.abs(a.targetT - a.t) < 0.004 && Math.abs(a.v) < 0.05) {
+        if (Math.abs(a.targetT - a.t) < 0.005 && Math.abs(a.v) < 0.06) {
           const finished = this.anim;
           this.anim = null;
-          this.turnSheet.group.visible = false;
+          this.turnMesh.visible = false;
           if (finished.commit) {
             this.page = finished.targetPage;
             if (this.cb.onFlipEnd) this.cb.onFlipEnd(this.page);
@@ -759,13 +771,16 @@ export class Book3DEngine {
           this.refreshRestPages();
         }
       } else if (!this.dragState && this.meta) {
-        // Gentle hover corner curl lift
         this.hoverHeight += (this.hoverTarget - this.hoverHeight) * Math.min(1, dt * 10);
         if (Math.abs(this.hoverHeight) > 0.003) {
-          if (this.hoverSide > 0 && this.rightSheet.group.visible) {
-            this.updateSheetMesh(this.rightSheet, 0.02, 'closed', 0.0005, -0.0005, this.hoverHeight, 1);
-          } else if (this.hoverSide < 0 && this.leftSheet.group.visible) {
-            this.updateSheetMesh(this.leftSheet, Math.PI - 0.02, 'closed', 0.0005, -0.0005, this.hoverHeight, -1);
+          const isOpen = this.leftMesh.visible && this.rightMesh.visible;
+          const restA = isOpen ? Math.PI / 2 * 0.45 : 0;
+          if (this.hoverSide > 0 && this.rightMesh.visible) {
+            const rr = this.leftRightProfile('right', restA, 'closed', 0);
+            this.writeSheetVerts(this.rightGeo, rr, 0, this.hoverHeight, 1);
+          } else if (this.hoverSide < 0 && this.leftMesh.visible) {
+            const lr = this.leftRightProfile('left', restA, 'closed', 0);
+            this.writeSheetVerts(this.leftGeo, lr, 0, this.hoverHeight, -1);
           }
         }
       }
