@@ -1,0 +1,6 @@
+/target
+/data/uploads/*
+!/data/uploads/.gitkeep
+*.log
+.DS_Store
+Thumbs.db
