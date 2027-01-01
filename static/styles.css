@@ -271,9 +271,62 @@ body.bg-dark .hbtn { color: #f4f4f5; }
 .strip-slice { position: absolute; top: 0; height: 100%; background-repeat: no-repeat; background-size: auto 100%; }
 .strip-light { position: absolute; inset: 0; pointer-events: none; }
 
-.edge-hit { position: absolute; top: 0; bottom: 0; width: 24%; z-index: 15; cursor: pointer; }
+/* Edge drag/hover zones with interactive corner curl preview */
+.edge-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 28%;
+  z-index: 15;
+  cursor: grab;
+}
+.edge-hit:active { cursor: grabbing; }
 .edge-prev { left: 0; }
 .edge-next { right: 0; }
+
+/* Subtle interactive corner curl peel on hover (signals drag/click to flip) */
+.edge-hit::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), height 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  opacity: 0;
+}
+.edge-next::after {
+  right: 0;
+  background: linear-gradient(315deg, rgba(235, 232, 226, 0.95) 0%, #ffffff 48%, rgba(0, 0, 0, 0.14) 52%, transparent 56%);
+  box-shadow: -3px -3px 10px rgba(0, 0, 0, 0.14);
+  border-top-left-radius: 6px;
+}
+.edge-prev::after {
+  left: 0;
+  background: linear-gradient(45deg, rgba(235, 232, 226, 0.95) 0%, #ffffff 48%, rgba(0, 0, 0, 0.14) 52%, transparent 56%);
+  box-shadow: 3px -3px 10px rgba(0, 0, 0, 0.14);
+  border-top-right-radius: 6px;
+}
+.edge-hit:hover::after {
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+}
+.edge-hit.is-disabled {
+  pointer-events: none;
+  cursor: default;
+}
+.edge-hit.is-disabled::after { display: none; }
+
+/* Smooth fade-in for rendered pages */
+.page-inner img {
+  transition: opacity 0.18s ease;
+}
+
+/* Smooth book glide when opening/closing covers */
+.book.no-transition {
+  transition: none !important;
+}
 
 /* ---------- Floating Bottom Toolbar ---------- */
 .tbox {

@@ -11,7 +11,7 @@
   const LIGHT_LEVELS = [0.65, 0.76, 0.86, 0.94, 1.0, 1.05, 1.12];
   const THEMES = ['wood', 'warm', 'studio', 'dark'];
   const THEME_LABELS = { wood: 'White Wood', warm: 'Warm Wood', studio: 'Studio', dark: 'Dark' };
-  const CURVE_STRIPS = 12;
+  const CURVE_STRIPS = 14;
 
   const ARROW_SVGS = {
     chevron: {
@@ -114,7 +114,8 @@
     return state.rtl ? [p, left] : [left, p];
   }
 
-  function playFlipSound() {
+  // Dual paper-turn audio: crisp lift rustle (start) + soft muted settle (end)
+  function playFlipSound(kind = 'start') {
     if (!state.sound) return;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -122,23 +123,34 @@
       if (!state.audioCtx) state.audioCtx = new AC();
       const ctx = state.audioCtx;
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      const dur = 0.24;
+
+      const isEnd = kind === 'end';
+      const dur = isEnd ? 0.12 : 0.23;
       const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
       const d = buf.getChannelData(0);
       for (let i = 0; i < d.length; i++) {
         const t = i / d.length;
-        d[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI) * Math.pow(1 - t, 1.4) * 0.22;
+        const env = isEnd
+          ? Math.sin(t * Math.PI) * Math.pow(1 - t, 2.2) * 0.14
+          : Math.sin(t * Math.PI) * Math.pow(1 - t, 1.3) * 0.22;
+        d[i] = (Math.random() * 2 - 1) * env;
       }
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1000, ctx.currentTime);
-      bp.frequency.exponentialRampToValueAtTime(2500, ctx.currentTime + 0.08);
-      bp.frequency.exponentialRampToValueAtTime(680, ctx.currentTime + dur);
-      bp.Q.value = 1.0;
+      if (isEnd) {
+        bp.frequency.setValueAtTime(520, ctx.currentTime);
+        bp.frequency.exponentialRampToValueAtTime(280, ctx.currentTime + dur);
+        bp.Q.value = 0.85;
+      } else {
+        bp.frequency.setValueAtTime(1050, ctx.currentTime);
+        bp.frequency.exponentialRampToValueAtTime(2550, ctx.currentTime + 0.08);
+        bp.frequency.exponentialRampToValueAtTime(720, ctx.currentTime + dur);
+        bp.Q.value = 1.05;
+      }
       const g = ctx.createGain();
-      g.gain.value = 0.34;
+      g.gain.value = isEnd ? 0.3 : 0.34;
       src.connect(bp).connect(g).connect(ctx.destination);
       src.start();
     } catch (_) {}
@@ -390,6 +402,8 @@
 
     $('btnSidePrev').disabled = state.rtl ? !canNext : !canPrev;
     $('btnSideNext').disabled = state.rtl ? !canPrev : !canNext;
+    $('cornerPrev').classList.toggle('is-disabled', state.rtl ? !canNext : !canPrev);
+    $('cornerNext').classList.toggle('is-disabled', state.rtl ? !canPrev : !canNext);
     $('cmdBackward').disabled = !canPrev;
     $('cmdForward').disabled = !canNext;
     $('cmdZoomOut').disabled = state.scaleIdx <= 0;
@@ -512,16 +526,54 @@
     return Math.max(1, even - 2);
   }
 
-  async function flipTo(targetPage, direction = 'forward') {
-    if (!state.book || state.flipping) return;
-    targetPage = Math.max(1, Math.min(state.book.page_count, targetPage));
-    if (targetPage === state.page) return;
+  // Critically damped spring-sigmoid physics solver (RK4 step)
+  function stepFlipSpring(pos, vel, target, dt) {
+    const accel = (p, v) => {
+      const clampedDiff = Math.max(-2, Math.min(2, 10 * (p - target)));
+      const force = 26 * (2 / (1 + Math.exp(clampedDiff)) - 1);
+      return force - 8.2 * v;
+    };
+    const k1v = accel(pos, vel);
+    const k1x = vel;
+    const k2v = accel(pos + 0.5 * dt * k1x, vel + 0.5 * dt * k1v);
+    const k2x = vel + 0.5 * dt * k1v;
+    const k3v = accel(pos + 0.5 * dt * k2x, vel + 0.5 * dt * k2v);
+    const k3x = vel + 0.5 * dt * k2v;
+    const k4v = accel(pos + dt * k3x, vel + dt * k3v);
+    const k4x = vel + dt * k3v;
+    return [
+      pos + (dt / 6) * (k1x + 2 * k2x + 2 * k3x + k4x),
+      vel + (dt / 6) * (k1v + 2 * k2v + 2 * k3v + k4v),
+    ];
+  }
 
-    state.flipping = true;
-    flushAnalytics();
-    playFlipSound();
+  async function animateSpringFlip(strips, startT, startVel, targetT, isFwd) {
+    let t = startT;
+    let v = startVel;
+    let last = performance.now();
+    await new Promise((resolve) => {
+      function tick(now) {
+        const dt = Math.min(0.032, (now - last) / 1000);
+        last = now;
+        const subSteps = 3;
+        const sdt = dt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          [t, v] = stepFlipSpring(t, v, targetT, sdt);
+        }
+        const clamped = Math.max(0, Math.min(1, t));
+        applyCurveProgress(strips, clamped, isFwd);
+        if (Math.abs(targetT - t) < 0.004 && Math.abs(v) < 0.05) {
+          applyCurveProgress(strips, targetT, isFwd);
+          resolve();
+        } else {
+          requestAnimationFrame(tick);
+        }
+      }
+      requestAnimationFrame(tick);
+    });
+  }
 
-    const isFwd = direction === 'forward';
+  async function prepareTurnSession(targetPage, isFwd) {
     const fromSingle = isBookVisuallySingle(state.page);
     const toSingle = isBookVisuallySingle(targetPage);
 
@@ -558,29 +610,36 @@
     const leafW = state.pageW;
     const leafH = state.pageH;
     const spineX = state.singleMode ? (isFwd ? 0 : leafW) : leafW;
-
     const strips = buildCurvedLeaf(frontUrl, backUrl, leafW, leafH, isFwd, spineX);
     $('curveStage').classList.remove('hidden');
+    return { strips, targetPage, isFwd };
+  }
 
-    const dur = 580;
-    const t0 = performance.now();
-    await new Promise((resolve) => {
-      function tick(now) {
-        const raw = Math.min(1, (now - t0) / dur);
-        const t = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
-        applyCurveProgress(strips, t, isFwd);
-        if (raw < 1) requestAnimationFrame(tick);
-        else resolve();
-      }
-      requestAnimationFrame(tick);
-    });
-
-    state.page = targetPage;
+  async function finishTurnSession(session, commit) {
+    if (commit) {
+      playFlipSound('end');
+      state.page = session.targetPage;
+    }
     $('curveStage').classList.add('hidden');
     $('curveStage').innerHTML = '';
     clearCastShadows();
     await renderCurrentSpread();
     state.flipping = false;
+  }
+
+  async function flipTo(targetPage, direction = 'forward') {
+    if (!state.book || state.flipping) return;
+    targetPage = Math.max(1, Math.min(state.book.page_count, targetPage));
+    if (targetPage === state.page) return;
+
+    state.flipping = true;
+    flushAnalytics();
+    playFlipSound('start');
+
+    const isFwd = direction === 'forward';
+    const session = await prepareTurnSession(targetPage, isFwd);
+    await animateSpringFlip(session.strips, 0, 1.35, 1, isFwd);
+    await finishTurnSession(session, true);
   }
 
   function stepNext() { if (!state.book) return; const t = nextTargetPage(); if (t !== state.page) flipTo(t, 'forward'); }
@@ -738,6 +797,8 @@
     let panOrigin = { x: 0, y: 0 };
     let pinchDist = 0;
     let pinchScale = 0;
+    let dragTurn = null; // live interactive corner/page drag session
+    let dragMoved = false;
     const pts = new Map();
 
     stage.addEventListener('pointerdown', (e) => {
@@ -750,12 +811,13 @@
         pStart = null;
         return;
       }
-      pStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+      pStart = { x: e.clientX, y: e.clientY, t: Date.now(), lastX: e.clientX, lastT: Date.now(), vx: 0 };
+      dragMoved = false;
       panOrigin = { x: state.panX, y: state.panY };
       if (state.scaleIdx > 0) cam.classList.add('dragging');
     });
 
-    stage.addEventListener('pointermove', (e) => {
+    stage.addEventListener('pointermove', async (e) => {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pts.size === 2 && pinchDist > 0) {
@@ -765,19 +827,77 @@
         if (next !== state.scaleIdx) { state.scaleIdx = next; applyCameraTransform(); updateControlsUI(); }
         return;
       }
-      if (pStart && state.scaleIdx > 0) {
-        state.panX = panOrigin.x + (e.clientX - pStart.x);
-        state.panY = panOrigin.y + (e.clientY - pStart.y);
+      if (!pStart) return;
+
+      const dx = e.clientX - pStart.x;
+      const dy = e.clientY - pStart.y;
+      const now = Date.now();
+      const ddt = Math.max(8, now - pStart.lastT);
+      pStart.vx = (e.clientX - pStart.lastX) / ddt;
+      pStart.lastX = e.clientX;
+      pStart.lastT = now;
+
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragMoved = true;
+
+      // Pan when zoomed in
+      if (state.scaleIdx > 0) {
+        state.panX = panOrigin.x + dx;
+        state.panY = panOrigin.y + dy;
         applyCameraTransform();
+        return;
+      }
+
+      // Real-time interactive drag-to-curl page turning at default zoom!
+      if (!state.book || !dragMoved) return;
+      if (!dragTurn && !state.flipping && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        const wantFwd = state.rtl ? dx > 0 : dx < 0;
+        const target = wantFwd ? nextTargetPage() : prevTargetPage();
+        if (target !== state.page) {
+          state.flipping = true;
+          flushAnalytics();
+          playFlipSound('start');
+          dragTurn = { pending: true, progress: 0, isFwd: wantFwd, target };
+          const session = await prepareTurnSession(target, wantFwd);
+          if (dragTurn) {
+            dragTurn.session = session;
+            dragTurn.pending = false;
+            applyCurveProgress(session.strips, dragTurn.progress, wantFwd);
+          } else {
+            // Pointer already lifted before async prep finished
+            await animateSpringFlip(session.strips, 0, 1.35, 1, wantFwd);
+            await finishTurnSession(session, true);
+          }
+        }
+      }
+      if (dragTurn && !dragTurn.pending && dragTurn.session) {
+        const span = Math.max(160, state.pageW * 1.15);
+        const signed = dragTurn.isFwd ? -dx : dx;
+        const t = Math.max(0.01, Math.min(0.99, signed / span));
+        dragTurn.progress = t;
+        applyCurveProgress(dragTurn.session.strips, t, dragTurn.isFwd);
       }
     });
 
-    const endPtr = (e) => {
-      if (pStart && pts.size === 1) {
+    const endPtr = async (e) => {
+      if (dragTurn) {
+        const active = dragTurn;
+        dragTurn = null;
+        const fastFlick = pStart ? (active.isFwd ? pStart.vx < -0.45 : pStart.vx > 0.45) : false;
+        if (!active.pending && active.session) {
+          const commit = active.progress > 0.36 || fastFlick;
+          const curT = active.progress;
+          await animateSpringFlip(active.session.strips, curT, commit ? 1.1 : -1.1, commit ? 1 : 0, active.isFwd);
+          await finishTurnSession(active.session, commit);
+        }
+      } else if (pStart && !dragMoved && state.scaleIdx === 0) {
+        // Simple tap/click on outer edge zones turns page
+        if (e.target.closest('#cornerPrev')) (state.rtl ? stepNext() : stepPrev());
+        else if (e.target.closest('#cornerNext')) (state.rtl ? stepPrev() : stepNext());
+      } else if (pStart && pts.size === 1 && state.scaleIdx === 0) {
         const dx = e.clientX - pStart.x;
         const dy = e.clientY - pStart.y;
         const dt = Date.now() - pStart.t;
-        if (state.scaleIdx === 0 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25 && dt < 650) {
+        if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25 && dt < 650) {
           if (dx < 0) (state.rtl ? stepPrev() : stepNext());
           else (state.rtl ? stepNext() : stepPrev());
         }
@@ -846,8 +966,6 @@
 
     $('btnSidePrev').addEventListener('click', () => (state.rtl ? stepNext() : stepPrev()));
     $('btnSideNext').addEventListener('click', () => (state.rtl ? stepPrev() : stepNext()));
-    $('cornerPrev').addEventListener('click', () => (state.rtl ? stepNext() : stepPrev()));
-    $('cornerNext').addEventListener('click', () => (state.rtl ? stepPrev() : stepNext()));
     $('cmdBackward').addEventListener('click', stepPrev);
     $('cmdForward').addEventListener('click', stepNext);
     $('cmdFastBackward').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); flipTo(1, 'backward'); });
