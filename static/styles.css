@@ -806,6 +806,10 @@ body.bg-dark .brand-img { color: rgba(255, 255, 255, 0.35); }
   .buttons .cmd { padding: 9px 8px; }
   .pages { padding: 0 6px; }
 }
+@media (max-height: 460px) {
+  .float-wnd.toc { top: 8px; left: 8px; width: 260px; }
+  .tocview { max-height: calc(100vh - 135px); }
+}
 @media (max-width: 480px) {
   .brand-img { display: none !important; }
   .hide-narrow { display: none !important; }

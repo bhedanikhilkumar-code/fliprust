@@ -129,7 +129,7 @@ export class Book3DEngine {
     const h = this.container.clientHeight || window.innerHeight;
     this._lastW = w;
     this._lastH = h;
-    this.camera = new THREE.PerspectiveCamera(30, w / h, 0.05, 20);
+    this.camera = new THREE.PerspectiveCamera(30, w / h, 0.02, 20);
     this.camera.up.set(0, 0, -1);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -555,15 +555,22 @@ export class Book3DEngine {
     } else {
       visW = this.isClosedCover(this.page) ? this.bookW * 1.14 : this.bookW * 2.12;
     }
-    const visH = this.bookH * 1.18;
+    const visH = this.bookH * 1.12;
 
     const fovRad = (this.camera.fov * Math.PI) / 180;
-    const availH = Math.max(0.2, 1 - 120 / Math.max(300, h));
+    // webglStage is already inset for top clearance & bottom toolbar; keep crisp wood margin
+    const availH = h < 340 ? 0.88 : 0.90;
     const availW = w < 500 ? 0.94 : 0.88;
 
     const distH = (visH / 2) / (Math.tan(fovRad / 2) * availH);
     const distW = (visW / 2) / (Math.tan(fovRad / 2) * this.camera.aspect * availW);
-    const dist = Math.max(distH, distW) / this.scale;
+    let dist = Math.max(distH, distW) / this.scale;
+
+    // Prevent turning-sheet arch from ever clipping the camera lens when zoomed in
+    if (this.anim && this.anim.mode === 'flip') {
+      const minFlipDist = this.bookW + 0.14;
+      if (dist < minFlipDist) dist = minFlipDist;
+    }
 
     // Clean, ultra-subtle reading perspective (3.5 deg — crisp, readable, natural 3D depth)
     const tiltRad = (3.5 * Math.PI) / 180;
