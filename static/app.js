@@ -197,7 +197,7 @@
       $('bookTitle').textContent = meta.title;
       document.title = `${meta.title} — FlipBook`;
       $('inpPages').value = String(meta.page_count);
-      $('cmdSave').disabled = meta.format === 'demo';
+      $('cmdSave').disabled = false;
 
       fetch(`/api/books/${encodeURIComponent(meta.id)}/analytics`, {
         method: 'POST',
@@ -389,7 +389,7 @@
       innerEl.innerHTML = '';
       innerEl.appendChild(img);
     }
-    if (img.src !== url && !img.src.endsWith(url)) img.src = url;
+    if ((img.src || '') !== url && !(img.src || '').endsWith(url)) img.src = url;
     img.alt = `Page ${pageNum}`;
   }
 
@@ -1023,6 +1023,14 @@
   function bindUI() {
     applyArrowStyle();
 
+    // Prevent stage gesture handlers from ever swallowing toolbar taps/clicks
+    const tb = $('toolbar');
+    if (tb) {
+      tb.addEventListener('pointerdown', (e) => e.stopPropagation());
+      tb.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+      tb.addEventListener('mousedown', (e) => e.stopPropagation());
+    }
+
     $('btnSidePrev').addEventListener('click', () => (state.rtl ? stepNext() : stepPrev()));
     $('btnSideNext').addEventListener('click', () => (state.rtl ? stepPrev() : stepNext()));
     $('cmdBackward').addEventListener('click', stepPrev);
@@ -1047,7 +1055,11 @@
     $('cmdDefaultZoom').addEventListener('click', () => { state.scaleIdx = 0; state.panX = 0; state.panY = 0; applyCameraTransform(); updateControlsUI(); });
 
     $('cmdSave').addEventListener('click', () => {
-      if (!state.book || state.book.format === 'demo') return;
+      if (!state.book) return;
+      if (state.book.format === 'demo') {
+        showToast('Upload a PDF or PPTX to download');
+        return;
+      }
       const a = document.createElement('a');
       a.href = `/api/books/${encodeURIComponent(state.book.id)}/file`;
       a.download = state.book.filename;
@@ -1055,8 +1067,22 @@
     });
     $('cmdPrint').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); window.print(); });
     $('cmdFullScreen').addEventListener('click', () => {
-      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-      else document.exitFullscreen?.().catch(() => {});
+      try {
+        if (!document.fullscreenElement) {
+          const fn = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
+          if (fn) {
+            const res = fn.call(document.documentElement);
+            if (res && res.catch) res.catch(() => showToast('Fullscreen not available here'));
+          } else {
+            showToast('Fullscreen not supported');
+          }
+        } else {
+          const ex = document.exitFullscreen || document.webkitExitFullscreen;
+          if (ex) ex.call(document).catch(() => {});
+        }
+      } catch (_) {
+        showToast('Fullscreen not available here');
+      }
     });
 
     const switchTocTab = (tab) => {

@@ -660,7 +660,16 @@ export class Book3DEngine {
   }
 
   async flipTo(targetPage, isFwd) {
-    if (!this.meta || this.anim || this.dragState) return;
+    if (!this.meta || this.dragState) return;
+    // If a previous turn is still settling, commit it immediately so button clicks never drop!
+    if (this.anim) {
+      const prev = this.anim;
+      this.anim = null;
+      this.turnMesh.visible = false;
+      this.curlShadow.visible = false;
+      if (prev.commit) this.page = prev.targetPage;
+      await this.refreshRestPages();
+    }
     targetPage = Math.max(1, Math.min(this.totalPages, targetPage));
     if (targetPage === this.page) return;
     if (isFwd === undefined) isFwd = targetPage > this.page;
