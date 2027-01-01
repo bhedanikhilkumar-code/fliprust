@@ -182,7 +182,15 @@ body.bg-dark .hbtn { color: #f4f4f5; }
 .side-prev { left: 16px; }
 .side-next { right: 16px; }
 
-/* ---------- Book Viewport & Grounded Physics ---------- */
+/* ---------- Real WebGL 3D Stage ---------- */
+.webgl-stage {
+  position: absolute;
+  inset: 24px 0 var(--hover-bottom) 0;
+  z-index: 12;
+  touch-action: none;
+}
+
+/* ---------- Book Viewport & Grounded Physics (CSS fallback) ---------- */
 .book-viewport {
   position: absolute;
   inset: 28px 0 var(--hover-bottom) 0;

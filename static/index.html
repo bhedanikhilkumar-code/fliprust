@@ -54,7 +54,10 @@
         <button class="hbtn side-prev" id="btnSidePrev" aria-label="Previous page" title="Previous page (←)"></button>
         <button class="hbtn side-next" id="btnSideNext" aria-label="Next page" title="Next page (→)"></button>
 
-        <!-- Book Camera Viewport -->
+        <!-- WebGL 3D curved-sheet stage (automatically falls back to CSS engine if offline) -->
+        <div class="webgl-stage hidden" id="webglStage"></div>
+
+        <!-- Book Camera Viewport (CSS fallback) -->
         <div class="book-viewport" id="bookViewport">
           <div class="book-camera" id="bookCamera">
             <div class="book" id="book">
@@ -287,8 +290,19 @@
 
   <div class="toast hidden" id="toast"></div>
 
-  <!-- PDF.js CDN for full-fidelity PDF rendering (falls back to built-in SVG preview offline) -->
+  <!-- Optional Three.js WebGL 3D module + PDF.js (falls back cleanly offline) -->
   <script type="module">
+    try {
+      const [THREE, { Book3DEngine }] = await Promise.all([
+        import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js'),
+        import('/book3d.js'),
+      ]);
+      window.THREE = THREE;
+      window.Book3DEngine = Book3DEngine;
+      window.dispatchEvent(new Event('book3d-ready'));
+    } catch (err) {
+      console.info('WebGL 3D engine offline — using standard viewer.', err);
+    }
     try {
       const pdfjs = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
       pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';

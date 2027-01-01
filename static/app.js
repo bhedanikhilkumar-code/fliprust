@@ -42,6 +42,7 @@
     books: [],
     book: null,
     pdfDoc: null,
+    book3d: null,
     pageUrlCache: new Map(),
     thumbCache: new Map(),
     page: 1,
@@ -219,6 +220,10 @@
 
       buildBookmarks();
       buildThumbnails();
+      const b3d = ensureBook3D();
+      if (b3d) {
+        b3d.setBook(meta, state.page);
+      }
       await updateLayoutAndRender();
       preloadNeighbors(state.page);
     } catch (err) {
@@ -316,21 +321,61 @@
     applyCameraTransform();
   }
 
+  function ensureBook3D() {
+    if (state.book3d) return state.book3d;
+    if (!window.THREE || !window.Book3DEngine) return null;
+    try {
+      const container = $('webglStage');
+      state.book3d = new window.Book3DEngine(window.THREE, container, {
+        getPageUrl: (pg) => getPageImageUrl(pg, false),
+        onFlipStart: () => {
+          flushAnalytics();
+          playFlipSound('start');
+        },
+        onFlipEnd: (newPage) => {
+          playFlipSound('end');
+          state.page = newPage;
+          updateControlsUI();
+          updateNotesBanner();
+          highlightActiveThumb();
+          preloadNeighbors(newPage);
+        },
+      });
+      container.classList.remove('hidden');
+      $('bookViewport').classList.add('hidden');
+      return state.book3d;
+    } catch (err) {
+      console.warn('WebGL unavailable, using standard viewer:', err);
+      return null;
+    }
+  }
+
+  function syncBook3DState() {
+    if (!state.book3d || !state.book) return;
+    state.book3d.setLayout(state.singleMode, state.rtl);
+    state.book3d.setLighting(LIGHT_LEVELS[state.lightIdx] || 1.0);
+    state.book3d.setZoomPan(SCALE_LEVELS[state.scaleIdx] || 0.95, state.panX, state.panY);
+  }
+
   function applyCameraTransform() {
     const scale = SCALE_LEVELS[state.scaleIdx] || 0.95;
     if (state.smartPan) {
-      const vp = $('bookViewport');
+      const vp = state.book3d ? $('webglStage') : $('bookViewport');
       const vw = vp.clientWidth || window.innerWidth;
       const vh = vp.clientHeight || window.innerHeight;
       if (scale <= 1.02) { state.panX = 0; state.panY = 0; }
       else {
-        const maxX = Math.max(0, (state.bookW * scale - vw) / 2 + 40);
-        const maxY = Math.max(0, (state.bookH * scale - vh) / 2 + 40);
+        const maxX = Math.max(0, (vw * scale - vw) / 2 + 60);
+        const maxY = Math.max(0, (vh * scale - vh) / 2 + 60);
         state.panX = Math.max(-maxX, Math.min(maxX, state.panX));
         state.panY = Math.max(-maxY, Math.min(maxY, state.panY));
       }
     }
-    $('bookCamera').style.transform = `translate3d(${state.panX}px, ${state.panY}px, 0) scale(${scale})`;
+    if (state.book3d) {
+      state.book3d.setZoomPan(scale, state.panX, state.panY);
+    } else {
+      $('bookCamera').style.transform = `translate3d(${state.panX}px, ${state.panY}px, 0) scale(${scale})`;
+    }
   }
 
   async function renderSlot(innerEl, pageNum) {
@@ -350,6 +395,16 @@
 
   async function renderCurrentSpread() {
     if (!state.book) return;
+    if (state.book3d) {
+      state.book3d.page = state.page;
+      syncBook3DState();
+      await state.book3d.refreshRestPages();
+      updateControlsUI();
+      updateNotesBanner();
+      highlightActiveThumb();
+      preloadNeighbors(state.page);
+      return;
+    }
     const singleVisual = isBookVisuallySingle(state.page);
     updateBookSize(state.page);
     if (singleVisual) {
@@ -631,6 +686,10 @@
     if (!state.book || state.flipping) return;
     targetPage = Math.max(1, Math.min(state.book.page_count, targetPage));
     if (targetPage === state.page) return;
+    if (state.book3d) {
+      await state.book3d.flipTo(targetPage, direction === 'forward');
+      return;
+    }
 
     state.flipping = true;
     flushAnalytics();
@@ -847,8 +906,8 @@
         return;
       }
 
-      // Real-time interactive drag-to-curl page turning at default zoom!
-      if (!state.book || !dragMoved) return;
+      // Real-time interactive drag-to-curl page turning (CSS fallback only; WebGL handles its own)
+      if (!state.book || state.book3d || !dragMoved) return;
       if (!dragTurn && !state.flipping && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
         const wantFwd = state.rtl ? dx > 0 : dx < 0;
         const target = wantFwd ? nextTargetPage() : prevTargetPage();
@@ -1045,12 +1104,14 @@
       state.lightIdx = Math.min(LIGHT_LEVELS.length - 1, state.lightIdx + 1);
       const v = LIGHT_LEVELS[state.lightIdx];
       document.documentElement.style.setProperty('--book-light', String(v));
+      if (state.book3d) state.book3d.setLighting(v);
       $('stLight').textContent = `${Math.round(v * 100)}%`;
     });
     $('cmdLightingDown').addEventListener('click', () => {
       state.lightIdx = Math.max(0, state.lightIdx - 1);
       const v = LIGHT_LEVELS[state.lightIdx];
       document.documentElement.style.setProperty('--book-light', String(v));
+      if (state.book3d) state.book3d.setLighting(v);
       $('stLight').textContent = `${Math.round(v * 100)}%`;
     });
     $('selArrowStyle').addEventListener('change', (e) => { state.arrowStyle = e.target.value; applyArrowStyle(); });
@@ -1135,6 +1196,16 @@
     window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => updateLayoutAndRender(), 90); });
     window.addEventListener('orientationchange', () => setTimeout(() => updateLayoutAndRender(), 180));
     window.addEventListener('beforeunload', flushAnalytics);
+
+    window.addEventListener('book3d-ready', () => {
+      if (state.book && !state.book3d) {
+        const b3d = ensureBook3D();
+        if (b3d) {
+          b3d.setBook(state.book, state.page);
+          syncBook3DState();
+        }
+      }
+    });
 
     window.addEventListener('pdfjs-ready', async () => {
       if (state.book && state.book.format === 'pdf' && !state.pdfDoc) {
