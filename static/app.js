@@ -340,6 +340,23 @@
           highlightActiveThumb();
           preloadNeighbors(newPage);
         },
+        onPan: (nx, ny) => {
+          state.panX = nx;
+          state.panY = ny;
+          applyCameraTransform();
+        },
+        onPinchZoom: (nextScale) => {
+          let best = 0, bestD = Infinity;
+          SCALE_LEVELS.forEach((sv, idx) => {
+            const d = Math.abs(sv - nextScale);
+            if (d < bestD) { bestD = d; best = idx; }
+          });
+          if (best !== state.scaleIdx) {
+            state.scaleIdx = best;
+            applyCameraTransform();
+            updateControlsUI();
+          }
+        },
       });
       container.classList.remove('hidden');
       $('bookViewport').classList.add('hidden');

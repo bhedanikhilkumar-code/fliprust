@@ -177,6 +177,7 @@ export class Book3DEngine {
     );
     this.contactShadow.rotation.x = -Math.PI / 2;
     this.contactShadow.position.set(0, -0.009, 0.008);
+    this.contactShadow.renderOrder = 0;
     this.bookGroup.add(this.contactShadow);
 
     this.curlShadow = new THREE.Mesh(
@@ -185,6 +186,7 @@ export class Book3DEngine {
     );
     this.curlShadow.rotation.x = -Math.PI / 2;
     this.curlShadow.position.y = 0.006;
+    this.curlShadow.renderOrder = 3;
     this.curlShadow.visible = false;
     this.bookGroup.add(this.curlShadow);
 
@@ -379,6 +381,7 @@ export class Book3DEngine {
     this.turnGeo = this.createScreenOrientedGeo();
     this.turnMat = this.createPaperMat(this.whiteTex);
     this.turnMesh = new THREE.Mesh(this.turnGeo, this.turnMat);
+    this.turnMesh.renderOrder = 5;
     this.turnMesh.visible = false;
 
     this.bookGroup.add(this.leftMesh, this.rightMesh, this.turnMesh);
@@ -399,6 +402,7 @@ export class Book3DEngine {
     );
     this.gutterOverlay.rotation.x = -Math.PI / 2;
     this.gutterOverlay.position.y = 0.011;
+    this.gutterOverlay.renderOrder = 2;
     this.bookGroup.add(this.gutterOverlay);
   }
 
@@ -737,7 +741,8 @@ export class Book3DEngine {
     }
 
     this.turnMesh.visible = true;
-    this.gutterOverlay.visible = !!(underL && underR);
+    const [nxtLCheck, nxtRCheck] = this.getTrueSpread(targetPage);
+    this.gutterOverlay.visible = !!(underL && underR) || !!(nxtLCheck && nxtRCheck);
     this.contactShadow.scale.set(this.bookW * 2.16, this.bookH * 1.12, 1);
     this.contactShadow.position.x = 0;
 
@@ -757,8 +762,14 @@ export class Book3DEngine {
       this.anim = null;
       this.turnMesh.visible = false;
       this.curlShadow.visible = false;
-      if (prev.commit) this.page = prev.targetPage;
-      await this.refreshRestPages();
+      if (prev.commit) {
+        this.page = prev.targetPage;
+        this._camX = this.getTargetCenterX(this.page);
+        this.bookGroup.position.x = this._camX;
+      }
+      if (!(this.singleMode && this.isSameSpread(this.page, targetPage))) {
+        await this.refreshRestPages();
+      }
     }
     targetPage = Math.max(1, Math.min(this.totalPages, targetPage));
     if (targetPage === this.page) return;
@@ -795,6 +806,10 @@ export class Book3DEngine {
   bindEvents() {
     let pointerDown = null;
     let moved = false;
+    let panOrigin = { x: 0, y: 0 };
+    const activePtrs = new Map();
+    let pinchDist = 0;
+    let pinchScale = 1;
 
     const getHit = (clientX, clientY) => {
       const rect = this.canvas.getBoundingClientRect();
@@ -808,6 +823,30 @@ export class Book3DEngine {
     };
 
     this.canvas.addEventListener('pointermove', async (e) => {
+      if (activePtrs.has(e.pointerId)) {
+        activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      // 2-finger pinch zoom inside WebGL canvas
+      if (activePtrs.size === 2 && pinchDist > 0) {
+        const [a, b] = Array.from(activePtrs.values());
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const nextScale = Math.max(0.95, Math.min(2.5, pinchScale * (d / pinchDist)));
+        if (this.cb.onPinchZoom) this.cb.onPinchZoom(nextScale);
+        else this.setZoomPan(nextScale, this.panX, this.panY);
+        return;
+      }
+
+      // 1-finger pan when zoomed in!
+      if (pointerDown && this.scale > 1.02) {
+        const dx = e.clientX - pointerDown.x;
+        const dy = e.clientY - pointerDown.y;
+        const nextX = panOrigin.x + dx;
+        const nextY = panOrigin.y + dy;
+        if (this.cb.onPan) this.cb.onPan(nextX, nextY);
+        else this.setZoomPan(this.scale, nextX, nextY);
+        return;
+      }
+
       if (this.dragState && pointerDown) {
         const dx = e.clientX - pointerDown.x;
         const span = Math.max(150, (this.canvas.clientWidth || 600) * 0.45);
@@ -816,7 +855,9 @@ export class Book3DEngine {
         pointerDown.lastT = performance.now();
 
         if (this.dragState.mode === 'slide') {
-          const frac = Math.max(0, Math.min(1, Math.abs(dx) / span));
+          // Signed drag direction: never slide forward if user drags backward!
+          const signed = this.dragState.isFwd ? -dx : dx;
+          const frac = Math.max(0, Math.min(1, signed / span));
           this.dragState.t = frac;
           this._camX = this.dragState.fromX + (this.dragState.toX - this.dragState.fromX) * frac;
           this.bookGroup.position.x = this._camX;
@@ -890,20 +931,31 @@ export class Book3DEngine {
     });
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (this.scale > 1.02 || this.anim) return;
+      activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePtrs.size === 2) {
+        const [a, b] = Array.from(activePtrs.values());
+        pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+        pinchScale = this.scale;
+        pointerDown = null;
+        return;
+      }
+      if (this.anim) return;
       pointerDown = { x: e.clientX, y: e.clientY, lastX: e.clientX, lastT: performance.now() };
+      panOrigin = { x: this.panX, y: this.panY };
       moved = false;
       this.hoverTarget = 0;
       this.markDirty();
     });
 
-    const endDrag = () => {
+    const endDrag = (e) => {
+      if (e) activePtrs.delete(e.pointerId);
+      if (activePtrs.size < 2) pinchDist = 0;
       if (this.dragState) {
         const ds = this.dragState;
         this.dragState = null;
         if (!ds.pending) {
           if (ds.mode === 'slide') {
-            const fast = Math.abs(ds.lastVx) > 0.35;
+            const fast = ds.isFwd ? ds.lastVx < -0.35 : ds.lastVx > 0.35;
             const commit = ds.t > 0.28 || fast;
             this.anim = { ...ds, targetT: commit ? 1 : 0, v: commit ? 2.0 : -2.0, commit };
           } else {
@@ -927,7 +979,7 @@ export class Book3DEngine {
           }
         }
       }
-      pointerDown = null;
+      if (activePtrs.size === 0) pointerDown = null;
     };
     this.canvas.addEventListener('pointerup', endDrag);
     this.canvas.addEventListener('pointercancel', endDrag);
