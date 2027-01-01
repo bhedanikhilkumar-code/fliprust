@@ -16,7 +16,7 @@ const INDEX_HTML: &str = include_str!("../static/index.html");
 const STYLES_CSS: &str = include_str!("../static/styles.css");
 const APP_JS: &str = include_str!("../static/app.js");
 const BOOK3D_JS: &str = include_str!("../static/book3d.js");
-const WOOD_BG_PNG: &[u8] = include_bytes!("../static/wood-bg.png");
+const WOOD_BG_JPG: &[u8] = include_bytes!("../static/wood-bg.jpg");
 
 const MAX_UPLOAD_BYTES: usize = 80 * 1024 * 1024; // 80 MB
 
@@ -108,13 +108,13 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                 &[("Cache-Control", "no-cache")],
             );
         }
-        ("GET", "/wood-bg.png") => {
+        ("GET", "/wood-bg.jpg") => {
             return send_response(
                 &mut stream,
                 200,
                 "OK",
-                "image/png",
-                WOOD_BG_PNG,
+                "image/jpeg",
+                WOOD_BG_JPG,
                 &[("Cache-Control", "public, max-age=86400")],
             );
         }

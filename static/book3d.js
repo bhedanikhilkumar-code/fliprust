@@ -417,7 +417,7 @@ export class Book3DEngine {
     this.aspect = Math.max(0.45, Math.min(2.2, meta.aspect_ratio || 0.707));
     this.bookH = 0.297;
     this.bookW = this.bookH * this.aspect;
-    this.thickness = Math.min(0.012, Math.max(0.003, this.totalPages * 0.00055));
+    this.thickness = Math.min(0.014, Math.max(0.004, this.totalPages * 0.0007));
 
     this.texCache.forEach((t) => t.dispose());
     this.texCache.clear();
@@ -622,7 +622,7 @@ export class Book3DEngine {
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
       this.applySpineShading(this.leftGeo, 'left', isOpen);
       this.leftStack.scale.y = hLeft;
-      this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0004, 0);
+      this.leftStack.position.set(-this.bookW * 0.5 - (isOpen ? 0 : 0.0018), -hLeft * 0.5 - 0.0004, 0);
       this.leftMesh.visible = true;
       this.leftStack.visible = true;
     } else {
@@ -637,7 +637,7 @@ export class Book3DEngine {
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
       this.applySpineShading(this.rightGeo, 'right', isOpen);
       this.rightStack.scale.y = hRight;
-      this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0004, 0);
+      this.rightStack.position.set(this.bookW * 0.5 + (isOpen ? 0 : 0.0018), -hRight * 0.5 - 0.0004, 0);
       this.rightMesh.visible = true;
       this.rightStack.visible = true;
     } else {

@@ -15,8 +15,8 @@
 
   const ARROW_SVGS = {
     chevron: {
-      l: '<polyline points="15 18 9 12 15 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      r: '<polyline points="9 18 15 12 9 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      l: '<polyline points="15.5 5 8.5 12 15.5 19" stroke="currentColor" stroke-width="2.8" stroke-linecap="butt" stroke-linejoin="miter" fill="none"/>',
+      r: '<polyline points="8.5 5 15.5 12 8.5 19" stroke="currentColor" stroke-width="2.8" stroke-linecap="butt" stroke-linejoin="miter" fill="none"/>',
     },
     triangle: {
       l: '<path d="M16 4 L7 12 L16 20 Z" fill="currentColor"/>',
@@ -725,9 +725,15 @@
 
   function buildBookmarks() {
     const el = $('panelBookmarks');
+    const tabLi = $('tabBookmarksLi');
     el.innerHTML = '';
     const bms = state.book?.bookmarks || [];
-    if (!bms.length) { el.innerHTML = '<p class="muted" style="padding:8px">No bookmarks found.</p>'; return; }
+    if (!bms.length) {
+      if (tabLi) tabLi.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    if (tabLi) tabLi.classList.remove('hidden');
     bms.forEach((b) => {
       const btn = document.createElement('button');
       btn.className = 'bm-item';
@@ -864,8 +870,8 @@
 
   function applyArrowStyle() {
     const set = ARROW_SVGS[state.arrowStyle] || ARROW_SVGS.chevron;
-    $('btnSidePrev').innerHTML = `<svg viewBox="0 0 24 24" width="52" height="52">${set.l}</svg>`;
-    $('btnSideNext').innerHTML = `<svg viewBox="0 0 24 24" width="52" height="52">${set.r}</svg>`;
+    $('btnSidePrev').innerHTML = `<svg viewBox="0 0 24 24" width="44" height="44">${set.l}</svg>`;
+    $('btnSideNext').innerHTML = `<svg viewBox="0 0 24 24" width="44" height="44">${set.r}</svg>`;
   }
 
   function bindStageGestures() {
@@ -1114,12 +1120,24 @@
     };
     const toggleToc = (tab) => {
       const d = $('tocDrawer');
-      if (tab) { d.classList.remove('hidden'); switchTocTab(tab); }
-      else d.classList.toggle('hidden');
+      const hasBookmarks = (state.book?.bookmarks || []).length > 0;
+      const defaultTab = hasBookmarks ? 'bookmarks' : 'thumbnails';
+      if (tab) {
+        d.classList.remove('hidden');
+        switchTocTab(tab);
+      } else {
+        const opening = d.classList.contains('hidden');
+        d.classList.toggle('hidden');
+        if (opening) switchTocTab(defaultTab);
+      }
+      $('cmdToc').classList.toggle('active', !d.classList.contains('hidden'));
     };
     $('cmdToc').addEventListener('click', () => toggleToc());
     $('cmdSearchIcon').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); toggleToc('search'); });
-    $('cmdCloseToc').addEventListener('click', () => $('tocDrawer').classList.add('hidden'));
+    $('cmdCloseToc').addEventListener('click', () => {
+      $('tocDrawer').classList.add('hidden');
+      $('cmdToc').classList.remove('active');
+    });
     document.querySelectorAll('.toc-tab').forEach((t) => t.addEventListener('click', () => switchTocTab(t.dataset.tab)));
     $('searchInput').addEventListener('input', handleSearchInput);
 
@@ -1167,12 +1185,25 @@
       $('stTheme').textContent = THEME_LABELS[t];
     });
 
-    $('optShare').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); $('shareLinkInput').value = window.location.href; $('shareModal').classList.remove('hidden'); });
-    $('btnCloseShare').addEventListener('click', () => $('shareModal').classList.add('hidden'));
+    $('optShare').addEventListener('click', () => {
+      $('settingsMenu').classList.add('hidden');
+      $('shareLinkInput').value = window.location.href;
+      $('shareWnd').classList.remove('hidden');
+    });
+    $('btnCloseShare').addEventListener('click', () => $('shareWnd').classList.add('hidden'));
     $('btnCopyShare').addEventListener('click', async () => {
       try { await navigator.clipboard.writeText($('shareLinkInput').value); }
       catch { $('shareLinkInput').select(); document.execCommand('copy'); }
       showToast('Link copied');
+    });
+    $('btnShareWhatsapp').addEventListener('click', () => {
+      const u = encodeURIComponent($('shareLinkInput').value);
+      window.open(`https://wa.me/?text=${u}`, '_blank', 'noopener');
+    });
+    $('btnShareEmail').addEventListener('click', () => {
+      const subj = encodeURIComponent(state.book?.title || 'FlipBook');
+      const body = encodeURIComponent($('shareLinkInput').value);
+      window.location.href = `mailto:?subject=${subj}&body=${body}`;
     });
 
     $('optStats').addEventListener('click', async () => {
@@ -1232,6 +1263,8 @@
       else if (e.key === '/') { e.preventDefault(); toggleToc('search'); }
       else if (e.key === 'Escape') {
         $('tocDrawer').classList.add('hidden');
+        $('cmdToc').classList.remove('active');
+        $('shareWnd').classList.add('hidden');
         $('settingsMenu').classList.add('hidden');
         document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
       }
