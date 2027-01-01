@@ -256,7 +256,7 @@
       try {
         const pg = await state.pdfDoc.getPage(pageNum);
         const vp1 = pg.getViewport({ scale: 1 });
-        const targetW = isThumb ? 180 : Math.min(1500, Math.round(760 * Math.min(2, window.devicePixelRatio || 1) * 1.15));
+        const targetW = isThumb ? 180 : Math.min(2000, Math.round(1100 * Math.min(2, window.devicePixelRatio || 1)));
         const sc = Math.max(0.25, targetW / vp1.width);
         const vp = pg.getViewport({ scale: sc });
         const canvas = document.createElement('canvas');
@@ -266,7 +266,7 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await pg.render({ canvasContext: ctx, viewport: vp }).promise;
-        const url = canvas.toDataURL('image/jpeg', isThumb ? 0.72 : 0.9);
+        const url = canvas.toDataURL('image/jpeg', isThumb ? 0.72 : 0.94);
         cache.set(pageNum, url);
         return url;
       } catch (_) {}

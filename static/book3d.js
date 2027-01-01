@@ -156,7 +156,8 @@ export class Book3DEngine {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    // Full crisp DPR (up to 2.5x) so zoomed text stays razor-sharp!
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
     this.renderer.setSize(w, h);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -417,14 +418,15 @@ export class Book3DEngine {
     this.rightStack = new THREE.Mesh(box, stackMats);
     this.bookGroup.add(this.leftStack, this.rightStack);
 
-    // Soft center spine gutter crease overlay (adds deep open-book realism!)
+    // Soft center spine gutter crease overlay (placed just above resting spine peak so it never clips pages)
     this.gutterOverlay = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({ map: this.makeGutterTexture(), transparent: true, opacity: 0.95, depthWrite: false })
+      new THREE.MeshBasicMaterial({ map: this.makeGutterTexture(), transparent: true, opacity: 0.78, depthWrite: false })
     );
     this.gutterOverlay.rotation.x = -Math.PI / 2;
-    this.gutterOverlay.position.y = 0.0085;
+    this.gutterOverlay.position.y = 0.012;
     this.bookGroup.add(this.gutterOverlay);
+    this._refreshSeq = 0;
   }
 
   setBook(meta, initialPage = 1) {
@@ -563,6 +565,8 @@ export class Book3DEngine {
     this.markDirty();
   }
 
+  // Pre-rasterize SVG & image pages onto a high-res CanvasTexture (up to 1600px wide)
+  // so zoomed text stays razor-sharp AND never disappears from incomplete SVG decode!
   async loadTexture(pageNum) {
     if (!pageNum || pageNum < 1 || pageNum > this.totalPages) return this.whiteTex;
     if (this.texCache.has(pageNum)) return this.texCache.get(pageNum);
@@ -570,56 +574,95 @@ export class Book3DEngine {
     if (!url) return this.whiteTex;
 
     return new Promise((resolve) => {
-      this.texLoader.load(
-        url,
-        (tex) => {
+      const img = new Image();
+      if (/^https?:\/\//i.test(url) && !url.startsWith(window.location.origin)) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = async () => {
+        try {
+          if (img.decode) await img.decode().catch(() => {});
+          const natW = img.naturalWidth || 1000;
+          const natH = img.naturalHeight || Math.round(natW / this.aspect);
+          // Upscale SVGs/small pages cleanly for razor-sharp zoomed text (capped at 1800px for mobile VRAM)
+          const targetW = Math.min(1800, Math.max(1280, natW));
+          const targetH = Math.round(targetW * (natH / Math.max(1, natW)));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d', { alpha: false });
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          const tex = new this.THREE.CanvasTexture(canvas);
           tex.colorSpace = this.THREE.SRGBColorSpace;
-          tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+          tex.generateMipmaps = true;
+          tex.minFilter = this.THREE.LinearMipmapLinearFilter;
+          tex.magFilter = this.THREE.LinearFilter;
+          tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
           tex.needsUpdate = true;
           this.texCache.set(pageNum, tex);
           this.markDirty();
           resolve(tex);
-        },
-        undefined,
-        () => resolve(this.whiteTex)
-      );
+        } catch (_) {
+          resolve(this.whiteTex);
+        }
+      };
+      img.onerror = () => resolve(this.whiteTex);
+      img.src = url;
     });
   }
 
   async refreshRestPages() {
     if (!this.meta) return;
+    const seq = ++this._refreshSeq;
     const p = this.page;
     const [lNum, rNum] = this.getSpreadPages(p);
-    const [lTex, rTex] = await Promise.all([this.loadTexture(lNum), this.loadTexture(rNum)]);
+    const [lTex, rTex] = await Promise.all([
+      lNum ? this.loadTexture(lNum) : Promise.resolve(null),
+      rNum ? this.loadTexture(rNum) : Promise.resolve(null),
+    ]);
+    // Ignore stale async completions so rapid page flips never overwrite or hide current pages!
+    if (seq !== this._refreshSeq) return;
 
     const progress = (p - 1) / Math.max(1, this.totalPages - 1);
     const hLeft = Math.max(0.0022, progress * this.thickness);
     const hRight = Math.max(0.0022, (1 - progress) * this.thickness);
     const isOpen = !!lNum && !!rNum;
-    // Noticeable graceful spine arch on open spreads; crisp flat resting cover when closed
-    const restA = isOpen ? Math.PI * 0.34 : 0.0;
+    const restA = isOpen ? Math.PI * 0.24 : 0.0;
 
-    this.leftMesh.visible = !!lNum;
-    this.rightMesh.visible = !!rNum;
-    this.leftStack.visible = !!lNum;
-    this.rightStack.visible = !!rNum;
-
-    if (lNum) {
+    if (lNum && lTex) {
       this.leftMat.map = lTex;
       this.leftMat.needsUpdate = true;
       this.fillLeftRightProfile('left', restA, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
       this.leftStack.scale.y = hLeft;
       this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0005, 0);
+      this.leftMesh.visible = true;
+      this.leftStack.visible = true;
+    } else {
+      this.leftMesh.visible = false;
+      this.leftStack.visible = false;
     }
-    if (rNum) {
+
+    if (rNum && rTex) {
       this.rightMat.map = rTex;
       this.rightMat.needsUpdate = true;
       this.fillLeftRightProfile('right', restA, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
       this.rightStack.scale.y = hRight;
       this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0005, 0);
+      this.rightMesh.visible = true;
+      this.rightStack.visible = true;
+    } else {
+      this.rightMesh.visible = false;
+      this.rightStack.visible = false;
     }
+
+    // Keep gutter overlay cleanly above resting arch peak (never slices through pages)
+    this.gutterOverlay.position.y = isOpen ? 0.014 : 0.001;
 
     if (!this.anim && !this.dragState) {
       this.bookGroup.position.x = this.getTargetCenterX(p);
@@ -641,7 +684,7 @@ export class Book3DEngine {
     }
 
     this.fillLeftRightProfile(onLeft ? 'left' : 'right', localAngle, 'opened', 0.0025);
-    this.writeSheetVerts(this.turnGeo, 0.0018, cornerLift, onLeft ? -1 : 1);
+    this.writeSheetVerts(this.turnGeo, 0.0022, cornerLift, onLeft ? -1 : 1);
 
     const arch = Math.sin(ct * Math.PI);
     this.curlShadow.visible = arch > 0.02;
@@ -708,22 +751,28 @@ export class Book3DEngine {
       this.loadTexture(underR),
     ]);
 
-    this.leftMesh.visible = !!underL;
-    this.rightMesh.visible = !!underR;
-    this.leftStack.visible = !!underL;
-    this.rightStack.visible = !!underR;
-
+    // Keep current meshes visible until all textures are decoded; update atomically!
     if (underL) {
       this.leftMat.map = uLTex;
       this.leftMat.needsUpdate = true;
-      this.fillLeftRightProfile('left', Math.PI * 0.34, 'closed', 0);
+      this.fillLeftRightProfile('left', Math.PI * 0.24, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
+      this.leftMesh.visible = true;
+      this.leftStack.visible = true;
+    } else {
+      this.leftMesh.visible = false;
+      this.leftStack.visible = false;
     }
     if (underR) {
       this.rightMat.map = uRTex;
       this.rightMat.needsUpdate = true;
-      this.fillLeftRightProfile('right', Math.PI * 0.34, 'closed', 0);
+      this.fillLeftRightProfile('right', Math.PI * 0.24, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
+      this.rightMesh.visible = true;
+      this.rightStack.visible = true;
+    } else {
+      this.rightMesh.visible = false;
+      this.rightStack.visible = false;
     }
 
     this.turnMesh.visible = true;
@@ -912,21 +961,26 @@ export class Book3DEngine {
         if (Math.abs(a.targetT - a.t) < 0.005 && Math.abs(a.v) < 0.07) {
           const finished = this.anim;
           this.anim = null;
-          this.turnMesh.visible = false;
           this.curlShadow.visible = false;
           if (finished.commit) {
             this.page = finished.targetPage;
             if (this.cb.onFlipEnd) this.cb.onFlipEnd(this.page);
           }
+          // Swap resting pages FIRST, only hide turning sheet AFTER resting spread is updated (zero blank flash!)
           this.fitCamera();
-          this.refreshRestPages();
+          this.refreshRestPages().finally(() => {
+            if (!this.anim && !this.dragState) {
+              this.turnMesh.visible = false;
+              this.markDirty();
+            }
+          });
         }
       } else if (!this.dragState && this.meta) {
         const diff = this.hoverTarget - this.hoverHeight;
         if (Math.abs(diff) > 0.004) {
           this.hoverHeight += diff * Math.min(1, dt * 11);
           const isOpen = this.leftMesh.visible && this.rightMesh.visible;
-          const restA = isOpen ? Math.PI * 0.34 : 0;
+          const restA = isOpen ? Math.PI * 0.24 : 0;
           if (this.hoverSide > 0 && this.rightMesh.visible) {
             this.fillLeftRightProfile('right', restA, 'closed', 0);
             this.writeSheetVerts(this.rightGeo, 0, this.hoverHeight, 1);
