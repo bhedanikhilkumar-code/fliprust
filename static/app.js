@@ -220,8 +220,11 @@
 
       buildBookmarks();
       buildThumbnails();
+      state.singleMode = isForcedSingleViewport();
       const b3d = ensureBook3D();
       if (b3d) {
+        b3d.singleMode = state.singleMode;
+        b3d.rtl = state.rtl;
         b3d.setBook(meta, state.page);
       }
       await updateLayoutAndRender();
@@ -741,7 +744,10 @@
       btn.innerHTML = `<span>${escapeHtml(b.title)}</span><span class="bm-pg">p.${b.page}</span>`;
       btn.addEventListener('click', () => {
         flipTo(b.page, b.page >= state.page ? 'forward' : 'backward');
-        if ($('stage').clientWidth <= 500) $('tocDrawer').classList.add('hidden');
+        if ($('stage').clientWidth <= 500) {
+          $('tocDrawer').classList.add('hidden');
+          $('cmdToc').classList.remove('active');
+        }
       });
       el.appendChild(btn);
     });
@@ -760,7 +766,10 @@
       card.innerHTML = `<div style="min-height:80px"></div><span>${p}</span>`;
       card.addEventListener('click', () => {
         flipTo(p, p >= state.page ? 'forward' : 'backward');
-        if ($('stage').clientWidth <= 500) $('tocDrawer').classList.add('hidden');
+        if ($('stage').clientWidth <= 500) {
+          $('tocDrawer').classList.add('hidden');
+          $('cmdToc').classList.remove('active');
+        }
       });
       grid.appendChild(card);
     }
@@ -801,7 +810,13 @@
           const item = document.createElement('div');
           item.className = 'search-hit';
           item.innerHTML = `<strong>Page ${h.page}</strong> <span class="muted">(${h.count})</span><p>${escapeHtml(h.snippet)}</p>`;
-          item.addEventListener('click', () => flipTo(h.page, h.page >= state.page ? 'forward' : 'backward'));
+          item.addEventListener('click', () => {
+            flipTo(h.page, h.page >= state.page ? 'forward' : 'backward');
+            if ($('stage').clientWidth <= 500) {
+              $('tocDrawer').classList.add('hidden');
+              $('cmdToc').classList.remove('active');
+            }
+          });
           box.appendChild(item);
         });
       } catch (_) { box.innerHTML = '<p class="muted" style="padding:6px">Search failed.</p>'; }
@@ -887,6 +902,7 @@
 
     stage.addEventListener('pointerdown', (e) => {
       if (e.target.closest('.tbox, .float-wnd, .hbtn, .corner-tools, .notes-banner')) return;
+      if (state.book3d && e.target.closest('#webglStage')) return;
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pts.size === 2) {
         const [a, b] = Array.from(pts.values());
@@ -963,6 +979,7 @@
     });
 
     const endPtr = async (e) => {
+      if (!pts.has(e.pointerId)) return;
       if (dragTurn) {
         const active = dragTurn;
         dragTurn = null;
@@ -1063,16 +1080,24 @@
     $('cmdFastBackward').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); flipTo(1, 'backward'); });
     $('cmdFastForward').addEventListener('click', () => { $('settingsMenu').classList.add('hidden'); state.book && flipTo(state.book.page_count, 'forward'); });
 
+    let lastInpJump = { page: -1, at: 0 };
+    const jumpFromInput = (raw) => {
+      const n = parseInt(raw, 10);
+      if (Number.isNaN(n) || !state.book) return;
+      const clamped = Math.max(1, Math.min(state.book.page_count, n));
+      const now = Date.now();
+      if (clamped === lastInpJump.page && now - lastInpJump.at < 200) return;
+      lastInpJump = { page: clamped, at: now };
+      flipTo(clamped, clamped >= state.page ? 'forward' : 'backward');
+    };
     $('inpPage').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        const n = parseInt(e.target.value, 10);
-        if (!Number.isNaN(n) && state.book) flipTo(n, n >= state.page ? 'forward' : 'backward');
+        jumpFromInput(e.target.value);
         e.target.blur();
       }
     });
     $('inpPage').addEventListener('change', (e) => {
-      const n = parseInt(e.target.value, 10);
-      if (!Number.isNaN(n) && state.book) flipTo(n, n >= state.page ? 'forward' : 'backward');
+      jumpFromInput(e.target.value);
     });
 
     $('cmdZoomIn').addEventListener('click', () => { if (state.scaleIdx < SCALE_LEVELS.length - 1) { state.scaleIdx++; applyCameraTransform(); updateControlsUI(); } });
@@ -1210,24 +1235,30 @@
       $('settingsMenu').classList.add('hidden');
       if (!state.book) return;
       flushAnalytics();
-      const s = await (await fetch(`/api/books/${encodeURIComponent(state.book.id)}/analytics`)).json();
-      const rows = Object.entries(s.page_time_seconds || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
-      const total = rows.reduce((a, [, v]) => a + Number(v), 0);
-      const maxS = Math.max(1, ...rows.map(([, v]) => Number(v)));
-      $('statsBody').innerHTML = `
-        <div class="stat-grid">
-          <div class="stat-box"><strong>${s.total_views || 0}</strong><span>Views</span></div>
-          <div class="stat-box"><strong>${total}s</strong><span>Read Time</span></div>
-        </div>
-        <div class="stat-bars">
-          ${rows.length ? rows.map(([p, v]) => `
-            <div class="stat-row">
-              <span style="width:48px">Page ${p}</span>
-              <div class="stat-bar-bg"><div class="stat-bar-fill" style="width:${Math.round((v / maxS) * 100)}%"></div></div>
-              <span style="width:32px;text-align:right">${v}s</span>
-            </div>`).join('') : '<p class="muted">Flip pages to track reading time.</p>'}
-        </div>`;
-      $('statsModal').classList.remove('hidden');
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(state.book.id)}/analytics`);
+        if (!res.ok) throw new Error('Failed to load stats');
+        const s = await res.json();
+        const rows = Object.entries(s.page_time_seconds || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+        const total = rows.reduce((a, [, v]) => a + Number(v), 0);
+        const maxS = Math.max(1, ...rows.map(([, v]) => Number(v)));
+        $('statsBody').innerHTML = `
+          <div class="stat-grid">
+            <div class="stat-box"><strong>${s.total_views || 0}</strong><span>Views</span></div>
+            <div class="stat-box"><strong>${total}s</strong><span>Read Time</span></div>
+          </div>
+          <div class="stat-bars">
+            ${rows.length ? rows.map(([p, v]) => `
+              <div class="stat-row">
+                <span style="width:48px">Page ${p}</span>
+                <div class="stat-bar-bg"><div class="stat-bar-fill" style="width:${Math.round((v / maxS) * 100)}%"></div></div>
+                <span style="width:32px;text-align:right">${v}s</span>
+              </div>`).join('') : '<p class="muted">Flip pages to track reading time.</p>'}
+          </div>`;
+        $('statsModal').classList.remove('hidden');
+      } catch (_) {
+        showToast('Stats unavailable');
+      }
     });
     $('btnCloseStats').addEventListener('click', () => $('statsModal').classList.add('hidden'));
 
@@ -1279,8 +1310,12 @@
       if (state.book && !state.book3d) {
         const b3d = ensureBook3D();
         if (b3d) {
+          state.singleMode = isForcedSingleViewport();
+          b3d.singleMode = state.singleMode;
+          b3d.rtl = state.rtl;
           b3d.setBook(state.book, state.page);
-          syncBook3DState();
+          b3d.setLighting(LIGHT_LEVELS[state.lightIdx] || 1.0);
+          b3d.setZoomPan(SCALE_LEVELS[state.scaleIdx] || 0.95, state.panX, state.panY);
         }
       }
     });
@@ -1288,7 +1323,14 @@
     window.addEventListener('pdfjs-ready', async () => {
       if (state.book && state.book.format === 'pdf' && !state.pdfDoc) {
         try {
-          state.pdfDoc = await window.pdfjsLib.getDocument(`/api/books/${encodeURIComponent(state.book.id)}/file`).promise;
+          state.pdfDoc = await window.pdfjsLib.getDocument({
+            url: `/api/books/${encodeURIComponent(state.book.id)}/file`,
+            rangeChunkSize: 65536,
+          }).promise;
+          state.pageUrlCache.clear();
+          state.thumbCache.clear();
+          state.thumbsLoadedFor = null;
+          if (state.book3d) state.book3d.clearTexCache();
           renderCurrentSpread();
         } catch (_) {}
       }

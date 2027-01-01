@@ -54,6 +54,8 @@ export class Book3DEngine {
     this._dirty = true;
     this._refreshSeq = 0;
     this._camX = 0;
+    this._lastW = 0;
+    this._lastH = 0;
 
     this.initScene();
     this.buildControlSplines();
@@ -124,6 +126,8 @@ export class Book3DEngine {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    this._lastW = w;
+    this._lastH = h;
     this.camera = new THREE.PerspectiveCamera(30, w / h, 0.05, 20);
     this.camera.up.set(0, 0, -1);
 
@@ -424,6 +428,8 @@ export class Book3DEngine {
     this.page = Math.max(1, Math.min(initialPage, this.totalPages));
     this.anim = null;
     this.dragState = null;
+    this.hoverHeight = 0;
+    this.hoverTarget = 0;
     this.turnMesh.visible = false;
     this.curlShadow.visible = false;
     this._camX = this.getTargetCenterX(this.page);
@@ -432,10 +438,17 @@ export class Book3DEngine {
     this.refreshRestPages();
   }
 
+  clearTexCache() {
+    this.texCache.forEach((t) => t.dispose());
+    this.texCache.clear();
+    this._refreshSeq++;
+  }
+
   applyDimensions() {
     this.leftStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
     this.rightStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
     this.curlShadow.scale.set(this.bookW * 0.5, this.bookH * 1.01, 1);
+    this.contactShadow.position.y = -this.thickness - 0.0018;
     this.updateFrameChrome(this.page);
     this.fitCamera();
   }
@@ -521,13 +534,26 @@ export class Book3DEngine {
     const h = this.container.clientHeight || window.innerHeight;
     if (w < 10 || h < 10) return;
 
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    if (w !== this._lastW || h !== this._lastH) {
+      this._lastW = w;
+      this._lastH = h;
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    }
 
-    // On mobile singleMode, frame one page at ~90% width so adjacent page peeks!
-    const isVisSingle = this.singleMode || this.isClosedCover(this.page);
-    const visW = isVisSingle ? this.bookW * (this.singleMode ? 1.10 : 1.14) : this.bookW * 2.12;
+    // Frame active page on mobile (peeking facing page), full spread on desktop
+    // (keep spread framing when animating desktop cover <-> spread so pages never clip)
+    let visW;
+    if (this.singleMode) {
+      visW = this.bookW * 1.10;
+    } else if (this.anim && this.anim.mode === 'flip') {
+      const fromW = this.isClosedCover(this.page) ? this.bookW * 1.14 : this.bookW * 2.12;
+      const toW = this.isClosedCover(this.anim.targetPage) ? this.bookW * 1.14 : this.bookW * 2.12;
+      visW = Math.max(fromW, toW);
+    } else {
+      visW = this.isClosedCover(this.page) ? this.bookW * 1.14 : this.bookW * 2.12;
+    }
     const visH = this.bookH * 1.18;
 
     const fovRad = (this.camera.fov * Math.PI) / 180;
@@ -724,12 +750,17 @@ export class Book3DEngine {
     if (seq !== this._refreshSeq) return null;
 
     const shadeOpen = !!(underL && underR) || !!(nxtL && nxtR);
+    const progress = (this.page - 1) / Math.max(1, this.totalPages - 1);
+    const hLeft = Math.max(0.0018, progress * this.thickness);
+    const hRight = Math.max(0.0018, (1 - progress) * this.thickness);
     if (underL && uLTex) {
       this.leftMat.map = uLTex;
       this.leftMat.needsUpdate = true;
       this.fillLeftRightProfile('left', Math.PI * 0.22, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
       this.applySpineShading(this.leftGeo, 'left', shadeOpen);
+      this.leftStack.scale.y = hLeft;
+      this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0004, 0);
       this.leftMesh.visible = true;
       this.leftStack.visible = true;
     } else {
@@ -742,6 +773,8 @@ export class Book3DEngine {
       this.fillLeftRightProfile('right', Math.PI * 0.22, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
       this.applySpineShading(this.rightGeo, 'right', shadeOpen);
+      this.rightStack.scale.y = hRight;
+      this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0004, 0);
       this.rightMesh.visible = true;
       this.rightStack.visible = true;
     } else {
@@ -773,6 +806,7 @@ export class Book3DEngine {
         this.page = prev.targetPage;
         this._camX = this.getTargetCenterX(this.page);
         this.bookGroup.position.x = this._camX;
+        if (this.cb.onFlipEnd) this.cb.onFlipEnd(this.page);
       }
       if (!(this.singleMode && this.isSameSpread(this.page, targetPage))) {
         await this.refreshRestPages();
@@ -808,6 +842,7 @@ export class Book3DEngine {
       v: isFwd ? 1.55 : -1.55,
       commit: true,
     };
+    this.fitCamera();
     this.markDirty();
   }
 
@@ -901,13 +936,31 @@ export class Book3DEngine {
                 fromX: this._camX, toX: this.getTargetCenterX(target), lastVx: 0,
               };
             } else {
-              this.dragState = {
-                mode: 'flip', pending: true, isFwd, target, t: isFwd ? 0.01 : 0.99,
+              const dsRef = {
+                mode: 'flip', pending: true, released: false, isFwd, target, t: isFwd ? 0.01 : 0.99,
                 fromX: this._camX, toX: this.getTargetCenterX(target), lastVx: 0,
               };
+              this.dragState = dsRef;
               const session = await this.prepareFlip(target, isFwd);
-              if (session && this.dragState) Object.assign(this.dragState, session, { pending: false });
-              else if (!session && this.dragState) this.dragState = null;
+              if (!session) {
+                if (this.dragState === dsRef) this.dragState = null;
+                return;
+              }
+              if (this.dragState === dsRef && !dsRef.released) {
+                Object.assign(dsRef, session, { pending: false });
+              } else if (dsRef.released && !dsRef.canceled) {
+                // Quick flick lifted before async prepareFlip finished — complete it smoothly
+                const fast = isFwd ? dsRef.lastVx < -0.3 : dsRef.lastVx > 0.3;
+                const commit = fast || Math.abs(dsRef.t - (isFwd ? 0.01 : 0.99)) > 0.12;
+                const targetT = commit ? (isFwd ? 1 : 0) : (isFwd ? 0 : 1);
+                this.anim = { ...session, targetT, v: targetT > session.t ? 1.5 : -1.5, commit };
+                this.fitCamera();
+                this.markDirty();
+              } else {
+                this.turnMesh.visible = false;
+                this.curlShadow.visible = false;
+                this.refreshRestPages();
+              }
             }
           }
         }
@@ -946,6 +999,14 @@ export class Book3DEngine {
         pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
         pinchScale = this.scale;
         pointerDown = null;
+        if (this.dragState) {
+          this.dragState.canceled = true;
+          this.dragState = null;
+          this._refreshSeq++;
+          this.turnMesh.visible = false;
+          this.curlShadow.visible = false;
+          this.refreshRestPages();
+        }
         return;
       }
       if (this.anim) return;
@@ -962,7 +1023,9 @@ export class Book3DEngine {
       if (this.dragState) {
         const ds = this.dragState;
         this.dragState = null;
-        if (!ds.pending) {
+        if (ds.pending) {
+          ds.released = true;
+        } else {
           if (ds.mode === 'slide') {
             const fast = ds.isFwd ? ds.lastVx < -0.35 : ds.lastVx > 0.35;
             const commit = ds.t > 0.28 || fast;
@@ -972,6 +1035,7 @@ export class Book3DEngine {
             const commit = ds.isFwd ? (ds.t > 0.32 || fast) : (ds.t < 0.68 || fast);
             const targetT = commit ? (ds.isFwd ? 1 : 0) : (ds.isFwd ? 0 : 1);
             this.anim = { ...ds, targetT, v: targetT > ds.t ? 1.5 : -1.5, commit };
+            this.fitCamera();
           }
           this.markDirty();
         }
@@ -990,8 +1054,10 @@ export class Book3DEngine {
       }
       if (activePtrs.size === 0) pointerDown = null;
     };
-    this.canvas.addEventListener('pointerup', endDrag);
-    this.canvas.addEventListener('pointercancel', endDrag);
+    this._onWinPtrUp = endDrag;
+    this._onWinPtrCancel = endDrag;
+    window.addEventListener('pointerup', this._onWinPtrUp);
+    window.addEventListener('pointercancel', this._onWinPtrCancel);
     this.canvas.addEventListener('pointerleave', () => { this.hoverTarget = 0; this.markDirty(); });
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -1073,6 +1139,8 @@ export class Book3DEngine {
 
   dispose() {
     cancelAnimationFrame(this._raf);
+    if (this._onWinPtrUp) window.removeEventListener('pointerup', this._onWinPtrUp);
+    if (this._onWinPtrCancel) window.removeEventListener('pointercancel', this._onWinPtrCancel);
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
