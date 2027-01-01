@@ -464,6 +464,8 @@
     $('cmdZoomOut').disabled = state.scaleIdx <= 0;
     $('cmdZoomIn').disabled = state.scaleIdx >= SCALE_LEVELS.length - 1;
 
+      const t = document.getElementById('cmdDefaultZoom');
+      if (t) t.classList.toggle('active', state.scaleIdx === 0);
     const url = new URL(window.location.href);
     url.searchParams.set('page', String(state.page));
     window.history.replaceState(null, '', url.toString());
