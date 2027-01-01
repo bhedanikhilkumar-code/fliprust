@@ -75,7 +75,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                 "OK",
                 "text/html; charset=utf-8",
                 INDEX_HTML.as_bytes(),
-                &[("Cache-Control", "no-cache")],
+                &[("Cache-Control", "no-store, no-cache, must-revalidate")],
             );
         }
         ("GET", "/styles.css") => {
@@ -85,7 +85,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                 "OK",
                 "text/css; charset=utf-8",
                 STYLES_CSS.as_bytes(),
-                &[("Cache-Control", "public, max-age=3600")],
+                &[("Cache-Control", "no-store, no-cache, must-revalidate")],
             );
         }
         ("GET", "/app.js") => {
@@ -95,7 +95,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                 "OK",
                 "application/javascript; charset=utf-8",
                 APP_JS.as_bytes(),
-                &[("Cache-Control", "no-cache")],
+                &[("Cache-Control", "no-store, no-cache, must-revalidate")],
             );
         }
         ("GET", "/book3d.js") => {
@@ -105,7 +105,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                 "OK",
                 "application/javascript; charset=utf-8",
                 BOOK3D_JS.as_bytes(),
-                &[("Cache-Control", "no-cache")],
+                &[("Cache-Control", "no-store, no-cache, must-revalidate")],
             );
         }
         ("GET", "/wood-bg.jpg") => {
@@ -115,7 +115,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                 "OK",
                 "image/jpeg",
                 WOOD_BG_JPG,
-                &[("Cache-Control", "public, max-age=86400")],
+                &[("Cache-Control", "no-cache, must-revalidate")],
             );
         }
         ("GET", "/favicon.svg") | ("GET", "/favicon.ico") => {
@@ -188,7 +188,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                             "OK",
                             "image/svg+xml; charset=utf-8",
                             svg.as_bytes(),
-                            &[("Cache-Control", "public, max-age=3600")],
+                            &[("Cache-Control", "no-cache, must-revalidate")],
                         );
                     }
                     None => return send_json_error(&mut stream, 404, "Page not found"),
@@ -222,7 +222,7 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
             "OK",
             "text/html; charset=utf-8",
             INDEX_HTML.as_bytes(),
-            &[("Cache-Control", "no-cache")],
+            &[("Cache-Control", "no-store, no-cache, must-revalidate")],
         );
     }
 

@@ -20,7 +20,7 @@ html, body {
 
 /* Backdrops */
 body.bg-wood {
-  background: #ebeae6 url('/wood-bg.jpg') center / cover no-repeat;
+  background: #ebeae6 url('/wood-bg.jpg?v=5') center / cover no-repeat;
 }
 body.bg-warm {
   background: linear-gradient(160deg, #f3e8d8 0%, #e6d5be 55%, #dac4a8 100%);
@@ -83,7 +83,7 @@ body.bg-dark {
   overflow: hidden;
   container-type: inline-size;
 }
-body.bg-wood .sim-frame .stage { background: #ebeae6 url('/wood-bg.jpg') center / cover no-repeat; }
+body.bg-wood .sim-frame .stage { background: #ebeae6 url('/wood-bg.jpg?v=5') center / cover no-repeat; }
 body.bg-warm .sim-frame .stage { background: linear-gradient(160deg, #f3e8d8 0%, #e6d5be 55%, #dac4a8 100%); }
 body.bg-studio .sim-frame .stage { background: radial-gradient(circle at 50% 42%, #ffffff 0%, #efefef 60%, #dfdfdf 100%); }
 body.bg-dark .sim-frame .stage { background: radial-gradient(circle at 50% 35%, #27272a 0%, #18181b 65%, #09090b 100%); }
