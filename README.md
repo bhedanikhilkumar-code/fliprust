@@ -55,7 +55,8 @@ fliprust/
     ├── index.html       # Responsive flipbook shell & modals
     ├── styles.css       # White-wood canvas, toolbar, container queries & themes
     ├── app.js           # Curved 3D page-turn engine, gestures & PDF.js integration
-    └── wood-bg.svg      # Procedural whitewashed wood plank backdrop
+    ├── book3d.js        # WebGL 3D curved-sheet flipbook engine & spring physics
+    └── wood-bg.png      # Matte whitewashed wood plank backdrop
 ```
 
 ---

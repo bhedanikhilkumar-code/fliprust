@@ -103,23 +103,6 @@ export class Book3DEngine {
     return t;
   }
 
-  makeGutterTexture() {
-    const c = document.createElement('canvas');
-    c.width = 128; c.height = 8;
-    const ctx = c.getContext('2d');
-    const g = ctx.createLinearGradient(0, 0, 128, 0);
-    g.addColorStop(0.0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.32, 'rgba(0,0,0,0.02)');
-    g.addColorStop(0.46, 'rgba(0,0,0,0.10)');
-    g.addColorStop(0.50, 'rgba(0,0,0,0.20)');
-    g.addColorStop(0.54, 'rgba(0,0,0,0.10)');
-    g.addColorStop(0.68, 'rgba(0,0,0,0.02)');
-    g.addColorStop(1.0, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 8);
-    return new this.THREE.CanvasTexture(c);
-  }
-
   makeCurlShadowTexture() {
     const c = document.createElement('canvas');
     c.width = 128; c.height = 8;
@@ -284,7 +267,7 @@ export class Book3DEngine {
     }
   }
 
-  createScreenOrientedGeo() {
+  createScreenOrientedGeo(withColors = false) {
     const THREE = this.THREE;
     const cols = this.resX;
     const rows = this.resZ;
@@ -313,15 +296,47 @@ export class Book3DEngine {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    if (withColors) {
+      const colors = new Float32Array(cols * rows * 3);
+      colors.fill(1.0);
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
     geo.setIndex(indices);
     return geo;
   }
 
-  createPaperMat(map) {
+  applySpineShading(geo, side, isOpen) {
+    const attr = geo.attributes.color;
+    if (!attr) return;
+    const arr = attr.array;
+    const cols = this.resX;
+    const rows = this.resZ;
+    for (let c = 0; c < cols; c++) {
+      const u = c / (cols - 1);
+      let shade = 1.0;
+      if (isOpen) {
+        const distFromSpine = side === 'left' ? (1 - u) : u;
+        if (distFromSpine < 0.24) {
+          const k = 1 - distFromSpine / 0.24;
+          shade = 1.0 - 0.22 * k * k;
+        }
+      }
+      for (let r = 0; r < rows; r++) {
+        const i = (r * cols + c) * 3;
+        arr[i] = shade;
+        arr[i + 1] = shade;
+        arr[i + 2] = shade;
+      }
+    }
+    attr.needsUpdate = true;
+  }
+
+  createPaperMat(map, useVertexColors = false) {
     return new this.THREE.MeshStandardMaterial({
       map: map || this.whiteTex,
       roughness: 0.88,
       metalness: 0.0,
+      vertexColors: useVertexColors,
       side: this.THREE.FrontSide,
     });
   }
@@ -370,16 +385,16 @@ export class Book3DEngine {
 
   buildMeshes() {
     const THREE = this.THREE;
-    this.leftGeo = this.createScreenOrientedGeo();
-    this.leftMat = this.createPaperMat(this.whiteTex);
+    this.leftGeo = this.createScreenOrientedGeo(true);
+    this.leftMat = this.createPaperMat(this.whiteTex, true);
     this.leftMesh = new THREE.Mesh(this.leftGeo, this.leftMat);
 
-    this.rightGeo = this.createScreenOrientedGeo();
-    this.rightMat = this.createPaperMat(this.whiteTex);
+    this.rightGeo = this.createScreenOrientedGeo(true);
+    this.rightMat = this.createPaperMat(this.whiteTex, true);
     this.rightMesh = new THREE.Mesh(this.rightGeo, this.rightMat);
 
-    this.turnGeo = this.createScreenOrientedGeo();
-    this.turnMat = this.createPaperMat(this.whiteTex);
+    this.turnGeo = this.createScreenOrientedGeo(false);
+    this.turnMat = this.createPaperMat(this.whiteTex, false);
     this.turnMesh = new THREE.Mesh(this.turnGeo, this.turnMat);
     this.turnMesh.renderOrder = 5;
     this.turnMesh.visible = false;
@@ -394,16 +409,6 @@ export class Book3DEngine {
     this.leftStack = new THREE.Mesh(box, stackMats);
     this.rightStack = new THREE.Mesh(box, stackMats);
     this.bookGroup.add(this.leftStack, this.rightStack);
-
-    // Subtle open-book center crease overlay
-    this.gutterOverlay = new THREE.Mesh(
-      new THREE.PlaneGeometry(1, 1),
-      new THREE.MeshBasicMaterial({ map: this.makeGutterTexture(), transparent: true, opacity: 0.85, depthWrite: false })
-    );
-    this.gutterOverlay.rotation.x = -Math.PI / 2;
-    this.gutterOverlay.position.y = 0.011;
-    this.gutterOverlay.renderOrder = 2;
-    this.bookGroup.add(this.gutterOverlay);
   }
 
   setBook(meta, initialPage = 1) {
@@ -431,7 +436,6 @@ export class Book3DEngine {
     this.leftStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
     this.rightStack.scale.set(this.bookW * 0.996, this.thickness * 0.5, this.bookH * 0.996);
     this.curlShadow.scale.set(this.bookW * 0.5, this.bookH * 1.01, 1);
-    this.gutterOverlay.scale.set(this.bookW * 0.36, this.bookH * 0.996, 1);
     this.updateFrameChrome(this.page);
     this.fitCamera();
   }
@@ -478,8 +482,6 @@ export class Book3DEngine {
   updateFrameChrome(p = this.page) {
     const [lNum, rNum] = this.getTrueSpread(p);
     const isOpen = !!lNum && !!rNum;
-    this.gutterOverlay.visible = isOpen;
-    this.gutterOverlay.position.y = isOpen ? 0.011 : 0.001;
     if (!isOpen) {
       const cx = lNum ? -this.bookW * 0.5 : this.bookW * 0.5;
       this.contactShadow.scale.set(this.bookW * 1.18, this.bookH * 1.12, 1);
@@ -618,6 +620,7 @@ export class Book3DEngine {
       this.leftMat.needsUpdate = true;
       this.fillLeftRightProfile('left', restA, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
+      this.applySpineShading(this.leftGeo, 'left', isOpen);
       this.leftStack.scale.y = hLeft;
       this.leftStack.position.set(-this.bookW * 0.5, -hLeft * 0.5 - 0.0004, 0);
       this.leftMesh.visible = true;
@@ -632,6 +635,7 @@ export class Book3DEngine {
       this.rightMat.needsUpdate = true;
       this.fillLeftRightProfile('right', restA, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
+      this.applySpineShading(this.rightGeo, 'right', isOpen);
       this.rightStack.scale.y = hRight;
       this.rightStack.position.set(this.bookW * 0.5, -hRight * 0.5 - 0.0004, 0);
       this.rightMesh.visible = true;
@@ -702,6 +706,7 @@ export class Book3DEngine {
   }
 
   async prepareFlip(targetPage, isFwd) {
+    const seq = ++this._refreshSeq;
     const [curL, curR] = this.getTrueSpread(this.page);
     const [nxtL, nxtR] = this.getTrueSpread(targetPage);
 
@@ -716,12 +721,15 @@ export class Book3DEngine {
       underL ? this.loadTexture(underL) : Promise.resolve(null),
       underR ? this.loadTexture(underR) : Promise.resolve(null),
     ]);
+    if (seq !== this._refreshSeq) return null;
 
+    const shadeOpen = !!(underL && underR) || !!(nxtL && nxtR);
     if (underL && uLTex) {
       this.leftMat.map = uLTex;
       this.leftMat.needsUpdate = true;
       this.fillLeftRightProfile('left', Math.PI * 0.22, 'closed', 0);
       this.writeSheetVerts(this.leftGeo, 0, 0, -1);
+      this.applySpineShading(this.leftGeo, 'left', shadeOpen);
       this.leftMesh.visible = true;
       this.leftStack.visible = true;
     } else {
@@ -733,6 +741,7 @@ export class Book3DEngine {
       this.rightMat.needsUpdate = true;
       this.fillLeftRightProfile('right', Math.PI * 0.22, 'closed', 0);
       this.writeSheetVerts(this.rightGeo, 0, 0, 1);
+      this.applySpineShading(this.rightGeo, 'right', shadeOpen);
       this.rightMesh.visible = true;
       this.rightStack.visible = true;
     } else {
@@ -741,8 +750,6 @@ export class Book3DEngine {
     }
 
     this.turnMesh.visible = true;
-    const [nxtLCheck, nxtRCheck] = this.getTrueSpread(targetPage);
-    this.gutterOverlay.visible = !!(underL && underR) || !!(nxtLCheck && nxtRCheck);
     this.contactShadow.scale.set(this.bookW * 2.16, this.bookH * 1.12, 1);
     this.contactShadow.position.x = 0;
 
@@ -794,6 +801,7 @@ export class Book3DEngine {
 
     if (this.cb.onFlipStart) this.cb.onFlipStart(targetPage);
     const session = await this.prepareFlip(targetPage, isFwd);
+    if (!session) return;
     this.anim = {
       ...session,
       targetT: isFwd ? 1 : 0,
@@ -898,7 +906,8 @@ export class Book3DEngine {
                 fromX: this._camX, toX: this.getTargetCenterX(target), lastVx: 0,
               };
               const session = await this.prepareFlip(target, isFwd);
-              if (this.dragState) Object.assign(this.dragState, session, { pending: false });
+              if (session && this.dragState) Object.assign(this.dragState, session, { pending: false });
+              else if (!session && this.dragState) this.dragState = null;
             }
           }
         }
@@ -984,6 +993,11 @@ export class Book3DEngine {
     this.canvas.addEventListener('pointerup', endDrag);
     this.canvas.addEventListener('pointercancel', endDrag);
     this.canvas.addEventListener('pointerleave', () => { this.hoverTarget = 0; this.markDirty(); });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(() => this.fitCamera());
+      this._resizeObserver.observe(this.container);
+    }
   }
 
   startLoop() {
@@ -1059,6 +1073,10 @@ export class Book3DEngine {
 
   dispose() {
     cancelAnimationFrame(this._raf);
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = null;
+    }
     this.renderer.dispose();
     this.canvas.remove();
   }

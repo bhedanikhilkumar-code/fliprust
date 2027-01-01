@@ -15,8 +15,8 @@
 
   const ARROW_SVGS = {
     chevron: {
-      l: '<polyline points="15 18 9 12 15 6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-      r: '<polyline points="9 18 15 12 9 6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      l: '<polyline points="15 18 9 12 15 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      r: '<polyline points="9 18 15 12 9 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
     },
     triangle: {
       l: '<path d="M16 4 L7 12 L16 20 Z" fill="currentColor"/>',
@@ -481,8 +481,8 @@
     $('cmdZoomOut').disabled = state.scaleIdx <= 0;
     $('cmdZoomIn').disabled = state.scaleIdx >= SCALE_LEVELS.length - 1;
 
-      const t = document.getElementById('cmdDefaultZoom');
-      if (t) t.classList.toggle('active', state.scaleIdx === 0);
+    const t = document.getElementById('cmdDefaultZoom');
+    if (t) t.classList.toggle('active', state.scaleIdx === 0);
     const url = new URL(window.location.href);
     url.searchParams.set('page', String(state.page));
     window.history.replaceState(null, '', url.toString());
@@ -1124,7 +1124,7 @@
     $('searchInput').addEventListener('input', handleSearchInput);
 
     $('cmdSettings').addEventListener('click', (e) => { e.stopPropagation(); $('settingsMenu').classList.toggle('hidden'); });
-    document.addEventListener('click', (e) => { if (!e.target.closest('.dropup')) $('settingsMenu').classList.add('hidden'); });
+    document.addEventListener('click', (e) => { if (!e.target.closest('.dropup-top, .dropup')) $('settingsMenu').classList.add('hidden'); });
 
     $('cmdSinglePage').addEventListener('click', () => { state.manualModeOverride = !state.singleMode; updateLayoutAndRender(); showToast(state.singleMode ? 'Single page' : 'Double spread'); });
     $('cmdAutoPlay').addEventListener('click', () => {

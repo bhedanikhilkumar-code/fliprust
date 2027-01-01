@@ -220,55 +220,39 @@ fn render_cover_svg(
     total: usize,
 ) -> String {
     let mut b_svg = String::new();
-    let mut y = 520.0;
+    let mut y = 528.0;
     for line in bullets {
         b_svg.push_str(&format!(
-            r#"<text x="58" y="{y:.0}" font-family="system-ui, -apple-system, sans-serif" font-size="16" fill="rgba(255,255,255,0.88)">{}</text>"#,
+            r##"<text x="56" y="{y:.0}" font-family="system-ui, -apple-system, sans-serif" font-size="15.5" fill="#475569">{}</text>"##,
             esc(line)
         ));
-        y += 32.0;
+        y += 30.0;
     }
 
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0} {h:.0}" width="{w:.0}" height="{h:.0}">
-  <defs>
-    <linearGradient id="cov{page}" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="{accent}"/>
-      <stop offset="100%" stop-color="#0b1120"/>
-    </linearGradient>
-    <radialGradient id="glow{page}" cx="85%" cy="18%" r="55%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="{accent}" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="{w:.0}" height="{h:.0}" fill="url(#cov{page})"/>
-  <rect width="{w:.0}" height="{h:.0}" fill="url(#glow{page})"/>
-  <circle cx="520" cy="180" r="140" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
-  <circle cx="520" cy="180" r="92" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
-  <rect x="58" y="88" width="196" height="34" rx="17" fill="rgba(255,255,255,0.15)"/>
-  <text x="156" y="110" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="700" letter-spacing="1.6" fill="#e2e8f0">{}</text>
-  <text x="58" y="255" font-family="system-ui, -apple-system, sans-serif" font-size="46" font-weight="800" fill="#ffffff">{}</text>
-  <text x="58" y="308" font-family="system-ui, -apple-system, sans-serif" font-size="21" font-weight="500" fill="#cbd5e1">{}</text>
-  <line x1="58" y1="350" x2="180" y2="350" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
-  <g transform="translate(58, 392)">
-    <rect width="142" height="78" rx="14" fill="rgba(255,255,255,0.11)" stroke="rgba(255,255,255,0.2)"/>
-    <text x="20" y="34" font-family="system-ui, sans-serif" font-size="21" font-weight="800" fill="#ffffff">PDF</text>
-    <text x="20" y="57" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">DOCUMENTS</text>
+  <rect width="{w:.0}" height="{h:.0}" fill="#ffffff"/>
+  <circle cx="520" cy="250" r="175" fill="#f1f5f9"/>
+  <rect x="56" y="64" width="170" height="32" rx="16" fill="#0f172a"/>
+  <text x="141" y="85" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="1.4" fill="#ffffff">{}</text>
+  <text x="56" y="218" font-family="system-ui, -apple-system, sans-serif" font-size="54" font-weight="900" fill="#0f172a">{}</text>
+  <text x="56" y="274" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="600" fill="{accent}">{}</text>
+  <rect x="56" y="316" width="518" height="172" rx="18" fill="#1e1b4b"/>
+  <g transform="translate(88, 366)">
+    <text x="0" y="24" font-family="system-ui, sans-serif" font-size="40" font-weight="900" fill="#ffffff">PDF</text>
+    <text x="0" y="50" font-family="system-ui, sans-serif" font-size="13" fill="#c7d2fe">Brochures &amp; Books</text>
   </g>
-  <g transform="translate(218, 392)">
-    <rect width="142" height="78" rx="14" fill="rgba(255,255,255,0.11)" stroke="rgba(255,255,255,0.2)"/>
-    <text x="20" y="34" font-family="system-ui, sans-serif" font-size="21" font-weight="800" fill="#38bdf8">PPTX</text>
-    <text x="20" y="57" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">SLIDE DECKS</text>
+  <line x1="258" y1="352" x2="258" y2="452" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
+  <g transform="translate(284, 366)">
+    <text x="0" y="24" font-family="system-ui, sans-serif" font-size="40" font-weight="900" fill="#fb923c">PPTX</text>
+    <text x="0" y="50" font-family="system-ui, sans-serif" font-size="13" fill="#c7d2fe">Slide Presentations</text>
   </g>
-  <g transform="translate(378, 392)">
-    <rect width="142" height="78" rx="14" fill="rgba(255,255,255,0.11)" stroke="rgba(255,255,255,0.2)"/>
-    <text x="20" y="34" font-family="system-ui, sans-serif" font-size="21" font-weight="800" fill="#34d399">3D FLIP</text>
-    <text x="20" y="57" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">RESPONSIVE</text>
-  </g>
+  <text x="466" y="428" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#34d399">3D</text>
+  <text x="462" y="452" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">VIEW</text>
   {b_svg}
-  <line x1="58" y1="795" x2="572" y2="795" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
-  <text x="58" y="832" font-family="system-ui, sans-serif" font-size="13" fill="rgba(255,255,255,0.72)">{}</text>
-  <text x="572" y="832" text-anchor="end" font-family="system-ui, sans-serif" font-size="13" fill="rgba(255,255,255,0.72)">{page} / {total}</text>
+  <line x1="56" y1="798" x2="574" y2="798" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="56" y="836" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#64748b">{}</text>
+  <text x="574" y="836" text-anchor="end" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#0f172a">{page} / {total}</text>
 </svg>"##,
         esc(kicker),
         esc(title),
