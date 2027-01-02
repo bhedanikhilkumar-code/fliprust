@@ -11,8 +11,12 @@ export class Book3DEngine {
     this.container = container;
     this.cb = callbacks || {};
 
-    this.resX = 20;
-    this.resZ = 10;
+    this.lowMem = Boolean(
+      (typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4) ||
+      (typeof window !== 'undefined' && Math.min(window.screen?.width || 999, window.screen?.height || 999) <= 500)
+    );
+    this.resX = this.lowMem ? 14 : 20;
+    this.resZ = this.lowMem ? 6 : 10;
     this.wave = 0.55;
     this.cornerFlex = 0.5;
     this.cornerBend = 11;
@@ -30,7 +34,7 @@ export class Book3DEngine {
     this.lightLevel = 1.0;
 
     this.texCache = new Map();
-    this.maxCachedTex = 12;
+    this.maxCachedTex = this.lowMem ? 6 : 12;
     this.whiteTex = this.makeWhiteTexture();
 
     // Scratch buffers (zero GC pauses during animation)
@@ -57,15 +61,38 @@ export class Book3DEngine {
     this._camX = 0;
     this._lastW = 0;
     this._lastH = 0;
+    this._lastCamKey = '';
+    this._raf = 0;
+    this._lastLoopTs = 0;
 
     this.initScene();
     this.buildControlSplines();
     this.buildMeshes();
     this.bindEvents();
-    this.startLoop();
+    this.markDirty();
   }
 
-  markDirty() { this._dirty = true; }
+  markDirty() {
+    if (this._lost) return;
+    this._dirty = true;
+    this.ensureLoop();
+  }
+
+  ensureLoop() {
+    if (this._lost || this._raf) return;
+    this._lastLoopTs = performance.now();
+    this._raf = requestAnimationFrame(this._loopFn);
+  }
+
+  releaseTex(tex) {
+    if (!tex || tex === this.whiteTex) return;
+    const img = tex.image;
+    tex.dispose();
+    if (img && typeof img.width === 'number' && typeof img.getContext === 'function') {
+      img.width = 0;
+      img.height = 0;
+    }
+  }
 
   makeWhiteTexture() {
     const c = document.createElement('canvas');
@@ -134,11 +161,11 @@ export class Book3DEngine {
 
     this.renderer = new THREE.WebGLRenderer({
       alpha: true,
-      antialias: true,
+      antialias: !this.lowMem,
       powerPreference: 'default',
       failIfMajorPerformanceCaveat: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowMem ? 1.5 : 2.0));
     this.renderer.setSize(w, h);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -150,6 +177,7 @@ export class Book3DEngine {
       e.preventDefault();
       this._lost = true;
       cancelAnimationFrame(this._raf);
+      this._raf = 0;
       if (this.cb.onContextLost) this.cb.onContextLost();
     };
     this.canvas.addEventListener('webglcontextlost', this._onContextLost, false);
@@ -345,6 +373,13 @@ export class Book3DEngine {
   }
 
   createPaperMat(map, useVertexColors = false) {
+    if (this.lowMem && this.THREE.MeshLambertMaterial) {
+      return new this.THREE.MeshLambertMaterial({
+        map: map || this.whiteTex,
+        vertexColors: useVertexColors,
+        side: this.THREE.FrontSide,
+      });
+    }
     return new this.THREE.MeshStandardMaterial({
       map: map || this.whiteTex,
       roughness: 0.88,
@@ -415,8 +450,12 @@ export class Book3DEngine {
     this.bookGroup.add(this.leftMesh, this.rightMesh, this.turnMesh);
 
     const edgeTex = this.makePaperEdgeTexture();
-    const edgeMat = new THREE.MeshStandardMaterial({ map: edgeTex, roughness: 0.92, metalness: 0 });
-    const topMat = new THREE.MeshStandardMaterial({ color: 0xfaf9f7, roughness: 0.92, metalness: 0 });
+    const edgeMat = this.lowMem && THREE.MeshLambertMaterial
+      ? new THREE.MeshLambertMaterial({ map: edgeTex })
+      : new THREE.MeshStandardMaterial({ map: edgeTex, roughness: 0.92, metalness: 0 });
+    const topMat = this.lowMem && THREE.MeshLambertMaterial
+      ? new THREE.MeshLambertMaterial({ color: 0xfaf9f7 })
+      : new THREE.MeshStandardMaterial({ color: 0xfaf9f7, roughness: 0.92, metalness: 0 });
     const stackMats = [edgeMat, edgeMat, topMat, topMat, edgeMat, edgeMat];
     const box = new THREE.BoxGeometry(1, 1, 1);
     this.leftStack = new THREE.Mesh(box, stackMats);
@@ -424,7 +463,7 @@ export class Book3DEngine {
     this.bookGroup.add(this.leftStack, this.rightStack);
   }
 
-  setBook(meta, initialPage = 1) {
+  setBook(meta, initialPage = 1, skipRefresh = false) {
     this.meta = meta;
     this.totalPages = meta.page_count;
     this.aspect = Math.max(0.45, Math.min(2.2, meta.aspect_ratio || 0.707));
@@ -432,8 +471,7 @@ export class Book3DEngine {
     this.bookW = this.bookH * this.aspect;
     this.thickness = Math.min(0.014, Math.max(0.004, this.totalPages * 0.0007));
 
-    this.texCache.forEach((t) => t.dispose());
-    this.texCache.clear();
+    this.clearTexCache();
     this.page = Math.max(1, Math.min(initialPage, this.totalPages));
     this.anim = null;
     this.dragState = null;
@@ -442,13 +480,14 @@ export class Book3DEngine {
     this.turnMesh.visible = false;
     this.curlShadow.visible = false;
     this._camX = this.getTargetCenterX(this.page);
+    this._lastCamKey = '';
 
     this.applyDimensions();
-    this.refreshRestPages();
+    if (!skipRefresh) this.refreshRestPages();
   }
 
   clearTexCache() {
-    this.texCache.forEach((t) => t.dispose());
+    this.texCache.forEach((t) => this.releaseTex(t));
     this.texCache.clear();
     this._refreshSeq++;
   }
@@ -514,14 +553,14 @@ export class Book3DEngine {
     }
   }
 
-  setLayout(singleMode, rtl = false) {
+  setLayout(singleMode, rtl = false, skipRefresh = false) {
     this.singleMode = singleMode;
     this.rtl = rtl;
     this._camX = this.getTargetCenterX(this.page);
     this.bookGroup.position.x = this._camX;
     this.updateFrameChrome(this.page);
     this.fitCamera();
-    this.refreshRestPages();
+    if (!skipRefresh) this.refreshRestPages();
   }
 
   setLighting(val) {
@@ -586,6 +625,10 @@ export class Book3DEngine {
     const camY = Math.cos(tiltRad) * dist;
     const camZ = Math.sin(tiltRad) * dist;
 
+    const camKey = `${w}|${h}|${visW.toFixed(4)}|${this.scale.toFixed(3)}|${this.panX.toFixed(1)}|${this.panY.toFixed(1)}|${this.anim?.mode || ''}`;
+    if (camKey === this._lastCamKey) return;
+    this._lastCamKey = camKey;
+
     const worldPerPx = (2 * dist * Math.tan(fovRad / 2)) / h;
     const offX = -this.panX * worldPerPx;
     const offZ = -this.panY * worldPerPx;
@@ -616,9 +659,9 @@ export class Book3DEngine {
           const natW = img.naturalWidth || 1000;
           const natH = img.naturalHeight || Math.round(natW / this.aspect);
           const isCompact = (this.container.clientWidth || window.innerWidth) < 600;
-          const targetW = isCompact
-            ? Math.min(1080, Math.max(800, natW))
-            : Math.min(1600, Math.max(1080, natW));
+          const targetW = this.lowMem
+            ? (isCompact ? Math.min(840, Math.max(720, natW)) : Math.min(1080, Math.max(840, natW)))
+            : (isCompact ? Math.min(1080, Math.max(800, natW)) : Math.min(1600, Math.max(1080, natW)));
           const targetH = Math.round(targetW * (natH / Math.max(1, natW)));
           const canvas = document.createElement('canvas');
           canvas.width = targetW;
@@ -627,18 +670,18 @@ export class Book3DEngine {
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, targetW, targetH);
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
+          ctx.imageSmoothingQuality = this.lowMem ? 'medium' : 'high';
           ctx.drawImage(img, 0, 0, targetW, targetH);
 
           const tex = new this.THREE.CanvasTexture(canvas);
           tex.colorSpace = this.THREE.SRGBColorSpace;
-          tex.generateMipmaps = true;
-          tex.minFilter = this.THREE.LinearMipmapLinearFilter;
+          tex.generateMipmaps = !this.lowMem;
+          tex.minFilter = this.lowMem ? this.THREE.LinearFilter : this.THREE.LinearMipmapLinearFilter;
           tex.magFilter = this.THREE.LinearFilter;
-          tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 1);
+          tex.anisotropy = this.lowMem ? 1 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 1);
           tex.needsUpdate = true;
           if (this.texCache.has(pageNum)) {
-            this.texCache.get(pageNum).dispose();
+            this.releaseTex(this.texCache.get(pageNum));
             this.texCache.delete(pageNum);
           }
           this.texCache.set(pageNum, tex);
@@ -667,7 +710,7 @@ export class Book3DEngine {
       if (this.texCache.size <= this.maxCachedTex) break;
       if (keep.has(k)) continue;
       if (this.turnMat.map === tex || this.leftMat.map === tex || this.rightMat.map === tex) continue;
-      tex.dispose();
+      this.releaseTex(tex);
       this.texCache.delete(k);
     }
   }
@@ -1015,7 +1058,7 @@ export class Book3DEngine {
         return;
       }
 
-      if (!this.anim && !this.dragState && this.scale <= 1.02) {
+      if (e.pointerType !== 'touch' && !this.anim && !this.dragState && this.scale <= 1.02) {
         const hit = getHit(e.clientX, e.clientY);
         if (hit) {
           const lx = hit.point.x - this.bookGroup.position.x;
@@ -1112,16 +1155,15 @@ export class Book3DEngine {
       this._resizeObserver = new ResizeObserver(() => this.fitCamera());
       this._resizeObserver.observe(this.container);
     }
-  }
 
-  startLoop() {
-    let last = performance.now();
-    const loop = (now) => {
-      this._raf = requestAnimationFrame(loop);
-      const dt = Math.min(0.032, (now - last) / 1000);
-      last = now;
+    this._loopFn = (now) => {
+      this._raf = 0;
+      if (this._lost) return;
+      const dt = Math.min(0.032, Math.max(0.001, (now - this._lastLoopTs) / 1000));
+      this._lastLoopTs = now;
 
       let needsRender = this._dirty;
+      let keepRunning = false;
 
       if (this.anim) {
         const a = this.anim;
@@ -1140,6 +1182,7 @@ export class Book3DEngine {
           this.bookGroup.position.x = this._camX;
         }
         needsRender = true;
+        keepRunning = true;
 
         if (Math.abs(a.targetT - a.t) < 0.006 && Math.abs(a.v) < 0.08) {
           const finished = this.anim;
@@ -1169,10 +1212,12 @@ export class Book3DEngine {
             this.fillLeftRightProfile('right', restA, 'closed', 0);
             this.writeSheetVerts(this.rightGeo, 0, this.hoverHeight, 1);
             needsRender = true;
+            keepRunning = true;
           } else if (this.hoverSide < 0 && this.leftMesh.visible) {
             this.fillLeftRightProfile('left', restA, 'closed', 0);
             this.writeSheetVerts(this.leftGeo, 0, this.hoverHeight, -1);
             needsRender = true;
+            keepRunning = true;
           }
         }
       }
@@ -1181,12 +1226,15 @@ export class Book3DEngine {
         this._dirty = false;
         this.renderer.render(this.scene, this.camera);
       }
+      if (keepRunning || this._dirty) {
+        this._raf = requestAnimationFrame(this._loopFn);
+      }
     };
-    this._raf = requestAnimationFrame(loop);
   }
 
   dispose() {
     cancelAnimationFrame(this._raf);
+    this._raf = 0;
     if (this._onContextLost && this.canvas) {
       this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
     }
@@ -1196,7 +1244,7 @@ export class Book3DEngine {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
     }
-    this.texCache.forEach((t) => t.dispose());
+    this.texCache.forEach((t) => this.releaseTex(t));
     this.texCache.clear();
     this.renderer.dispose();
     this.canvas.remove();

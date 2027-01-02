@@ -219,7 +219,6 @@ body.bg-dark .hbtn { color: #f4f4f5; filter: none; }
 .book {
   position: relative;
   transform-style: preserve-3d;
-  filter: brightness(var(--book-light));
   transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.22s ease;
 }
 
@@ -793,6 +792,10 @@ body.bg-dark .brand-img { color: rgba(255, 255, 255, 0.35); }
 
 @media (max-width: 860px) { .hide-sm { display: none !important; } }
 @media (max-width: 767px) {
+  .vp-group, .corner-btn, .drop-overlay, .modal-backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .corner-btn { background: rgba(255, 255, 255, 0.88); }
+  .hbtn { filter: none; }
+  .curve-strip { will-change: auto; }
   .top-title {
     white-space: normal;
     display: -webkit-box;
@@ -817,6 +820,16 @@ body.bg-dark .brand-img { color: rgba(255, 255, 255, 0.35); }
   .float-wnd.toc { top: 8px; left: 8px; width: 260px; }
   .tocview { max-height: calc(100vh - 135px); }
 }
+html[data-low-mem="1"] .vp-group,
+html[data-low-mem="1"] .corner-btn,
+html[data-low-mem="1"] .drop-overlay,
+html[data-low-mem="1"] .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-low-mem="1"] .hbtn { filter: none; }
+html[data-low-mem="1"] .curve-strip { will-change: auto; }
+html[data-low-mem="1"] .book-camera { will-change: auto; }
 @media (max-width: 480px) {
   .brand-img { display: none !important; }
   .hide-narrow { display: none !important; }

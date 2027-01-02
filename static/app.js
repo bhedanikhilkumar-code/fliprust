@@ -11,7 +11,16 @@
   const LIGHT_LEVELS = [0.65, 0.76, 0.86, 0.94, 1.0, 1.05, 1.12];
   const THEMES = ['wood', 'warm', 'studio', 'dark'];
   const THEME_LABELS = { wood: 'White Wood', warm: 'Warm Wood', studio: 'Studio', dark: 'Dark' };
-  const CURVE_STRIPS = 14;
+  const IS_LOW_MEM = Boolean(
+    (typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4) ||
+    (window.screen && Math.min(window.screen.width || 999, window.screen.height || 999) <= 500)
+  );
+  if (IS_LOW_MEM && document.documentElement?.dataset) {
+    document.documentElement.dataset.lowMem = '1';
+  }
+  const CURVE_STRIPS = IS_LOW_MEM ? 9 : 14;
+  const MAX_URL_CACHE = IS_LOW_MEM ? 8 : 14;
+  const MAX_THUMB_CACHE = IS_LOW_MEM ? 24 : 60;
 
   const ARROW_SVGS = {
     chevron: {
@@ -70,8 +79,38 @@
     bookW: 400,
     bookH: 560,
     thumbsLoadedFor: null,
+    thumbsSeq: 0,
+    preloadTimer: null,
     flipGen: 0,
   };
+
+  function clearUrlCache(cache) {
+    cache.forEach((u) => {
+      if (typeof u === 'string' && u.startsWith('blob:') && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+      }
+    });
+    cache.clear();
+  }
+
+  function setUrlCache(cache, key, val, limit) {
+    if (cache.has(key)) {
+      const prev = cache.get(key);
+      if (prev !== val && typeof prev === 'string' && prev.startsWith('blob:') && URL.revokeObjectURL) {
+        try { URL.revokeObjectURL(prev); } catch (_) {}
+      }
+      cache.delete(key);
+    }
+    cache.set(key, val);
+    while (cache.size > limit) {
+      const oldest = cache.keys().next().value;
+      const oldVal = cache.get(oldest);
+      if (typeof oldVal === 'string' && oldVal.startsWith('blob:') && URL.revokeObjectURL) {
+        try { URL.revokeObjectURL(oldVal); } catch (_) {}
+      }
+      cache.delete(oldest);
+    }
+  }
 
   function getScreenDiagInches() {
     const p = document.createElement('div');
@@ -187,9 +226,11 @@
       flushAnalytics();
       state.book = meta;
       state.pdfDoc = null;
-      state.pageUrlCache.clear();
-      state.thumbCache.clear();
+      clearUrlCache(state.pageUrlCache);
+      clearUrlCache(state.thumbCache);
       state.thumbsLoadedFor = null;
+      state.thumbsSeq++;
+      clearTimeout(state.preloadTimer);
       state.page = Math.max(1, Math.min(initialPage, meta.page_count));
       state.panX = 0;
       state.panY = 0;
@@ -207,16 +248,22 @@
         body: JSON.stringify({ event: 'view' }),
       }).catch(() => {});
 
-      if (meta.format === 'pdf' && window.pdfjsLib) {
-        try {
-          showLoading('Loading PDF…');
-          state.pdfDoc = await window.pdfjsLib.getDocument({
-            url: `/api/books/${encodeURIComponent(meta.id)}/file`,
-            rangeChunkSize: 65536,
-          }).promise;
-        } catch (err) {
-          console.warn('PDF.js failed, using built-in SVG preview:', err);
-          state.pdfDoc = null;
+      if (meta.format === 'pdf') {
+        if (!window.pdfjsLib && window.ensurePdfJs) {
+          showLoading('Loading PDF reader…');
+          await window.ensurePdfJs().catch(() => {});
+        }
+        if (window.pdfjsLib) {
+          try {
+            showLoading('Loading PDF…');
+            state.pdfDoc = await window.pdfjsLib.getDocument({
+              url: `/api/books/${encodeURIComponent(meta.id)}/file`,
+              rangeChunkSize: 65536,
+            }).promise;
+          } catch (err) {
+            console.warn('PDF.js failed, using built-in SVG preview:', err);
+            state.pdfDoc = null;
+          }
         }
       }
 
@@ -227,10 +274,9 @@
       if (b3d) {
         b3d.singleMode = state.singleMode;
         b3d.rtl = state.rtl;
-        b3d.setBook(meta, state.page);
+        b3d.setBook(meta, state.page, true);
       }
       await updateLayoutAndRender();
-      preloadNeighbors(state.page);
     } catch (err) {
       showToast(`Error: ${err.message}`);
     } finally {
@@ -257,11 +303,21 @@
     if (!pageNum || !state.book || pageNum < 1 || pageNum > state.book.page_count) return null;
     if (state.book.format === 'pdf' && state.pdfDoc) {
       const cache = isThumb ? state.thumbCache : state.pageUrlCache;
-      if (cache.has(pageNum)) return cache.get(pageNum);
+      if (cache.has(pageNum)) {
+        const hit = cache.get(pageNum);
+        cache.delete(pageNum);
+        cache.set(pageNum, hit);
+        return hit;
+      }
       try {
         const pg = await state.pdfDoc.getPage(pageNum);
         const vp1 = pg.getViewport({ scale: 1 });
-        const targetW = isThumb ? 180 : Math.min(2000, Math.round(1100 * Math.min(2, window.devicePixelRatio || 1)));
+        const dpr = Math.min(IS_LOW_MEM ? 1.5 : 2, window.devicePixelRatio || 1);
+        const targetW = isThumb
+          ? (IS_LOW_MEM ? 140 : 180)
+          : IS_LOW_MEM
+            ? (state.scaleIdx > 0 ? 1280 : 900)
+            : Math.min(1800, Math.round(1050 * dpr));
         const sc = Math.max(0.25, targetW / vp1.width);
         const vp = pg.getViewport({ scale: sc });
         const canvas = document.createElement('canvas');
@@ -271,8 +327,16 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await pg.render({ canvasContext: ctx, viewport: vp }).promise;
-        const url = canvas.toDataURL('image/jpeg', isThumb ? 0.72 : 0.94);
-        cache.set(pageNum, url);
+        let url;
+        if (canvas.toBlob && typeof URL !== 'undefined' && URL.createObjectURL) {
+          const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', isThumb ? 0.7 : 0.9));
+          url = blob ? URL.createObjectURL(blob) : canvas.toDataURL('image/jpeg', isThumb ? 0.7 : 0.9);
+        } else {
+          url = canvas.toDataURL('image/jpeg', isThumb ? 0.7 : 0.9);
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+        setUrlCache(cache, pageNum, url, isThumb ? MAX_THUMB_CACHE : MAX_URL_CACHE);
         return url;
       } catch (_) {}
     }
@@ -383,9 +447,9 @@
     }
   }
 
-  function syncBook3DState() {
+  function syncBook3DState(skipRefresh = false) {
     if (!state.book3d || !state.book) return;
-    state.book3d.setLayout(state.singleMode, state.rtl);
+    state.book3d.setLayout(state.singleMode, state.rtl, skipRefresh);
     state.book3d.setLighting(LIGHT_LEVELS[state.lightIdx] || 1.0);
     state.book3d.setZoomPan(SCALE_LEVELS[state.scaleIdx] || 0.95, state.panX, state.panY);
   }
@@ -436,7 +500,7 @@
     if (!state.book) return;
     if (state.book3d) {
       state.book3d.page = state.page;
-      syncBook3DState();
+      syncBook3DState(true);
       await state.book3d.refreshRestPages();
       updateControlsUI();
       updateNotesBanner();
@@ -460,23 +524,41 @@
 
   function preloadNeighbors(center) {
     if (!state.book) return;
-    const start = Math.max(1, center - 3);
-    const end = Math.min(state.book.page_count, center + 6);
-    if (state.book.format === 'pdf' && state.pdfDoc) {
-      let i = start;
-      const run = () => {
-        if (i > end || !state.pdfDoc) return;
-        const p = i++;
-        if (!state.pageUrlCache.has(p)) getPageImageUrl(p, false).then(() => setTimeout(run, 80));
-        else run();
-      };
-      setTimeout(run, 140);
-    } else {
-      for (let p = start; p <= end; p++) {
-        const im = new Image();
-        im.src = `/api/books/${encodeURIComponent(state.book.id)}/page/${p}.svg`;
+    clearTimeout(state.preloadTimer);
+    const back = IS_LOW_MEM ? 1 : 2;
+    const ahead = IS_LOW_MEM ? 2 : 4;
+    const start = Math.max(1, center - back);
+    const end = Math.min(state.book.page_count, center + ahead);
+    const bookId = state.book.id;
+
+    state.preloadTimer = setTimeout(() => {
+      if (!state.book || state.book.id !== bookId) return;
+      if (state.book.format === 'pdf' && state.pdfDoc) {
+        let i = start;
+        const run = () => {
+          if (i > end || !state.pdfDoc || !state.book || state.book.id !== bookId) return;
+          const p = i++;
+          if (!state.pageUrlCache.has(p)) {
+            getPageImageUrl(p, false).then(() => {
+              state.preloadTimer = setTimeout(run, IS_LOW_MEM ? 220 : 90);
+            });
+          } else {
+            run();
+          }
+        };
+        run();
+      } else {
+        let i = start;
+        const run = () => {
+          if (i > end || !state.book || state.book.id !== bookId) return;
+          const p = i++;
+          const im = new Image();
+          im.src = `/api/books/${encodeURIComponent(bookId)}/page/${p}.svg`;
+          state.preloadTimer = setTimeout(run, IS_LOW_MEM ? 140 : 40);
+        };
+        run();
       }
-    }
+    }, IS_LOW_MEM ? 450 : 180);
   }
 
   function cancelCssFlip() {
@@ -827,14 +909,28 @@
     highlightActiveThumb();
   }
 
-  function ensureThumbnailsRendered() {
+  async function ensureThumbnailsRendered() {
     if (!state.book || state.thumbsLoadedFor === state.book.id) return;
-    state.thumbsLoadedFor = state.book.id;
-    $('panelThumbnails').querySelectorAll('.thumb-card').forEach(async (card) => {
+    const seq = ++state.thumbsSeq;
+    const bookId = state.book.id;
+    state.thumbsLoadedFor = bookId;
+    const cards = Array.from($('panelThumbnails').querySelectorAll('.thumb-card'));
+    for (const card of cards) {
+      if (seq !== state.thumbsSeq || !state.book || state.book.id !== bookId) return;
+      if ($('tocDrawer').classList.contains('hidden')) {
+        // Resume cleanly next time TOC opens
+        state.thumbsLoadedFor = null;
+        return;
+      }
+      if (card.firstChild && card.firstChild.querySelector && card.firstChild.querySelector('img')) continue;
       const p = Number(card.dataset.page);
       const url = await getPageImageUrl(p, true);
-      if (url) card.firstChild.innerHTML = `<img src="${url}" alt="Page ${p}" loading="lazy" />`;
-    });
+      if (seq !== state.thumbsSeq || !state.book || state.book.id !== bookId) return;
+      if (url && card.firstChild) {
+        card.firstChild.innerHTML = `<img src="${url}" alt="Page ${p}" loading="lazy" />`;
+      }
+      await new Promise((r) => setTimeout(r, IS_LOW_MEM ? 28 : 10));
+    }
   }
 
   function highlightActiveThumb() {
@@ -1250,14 +1346,16 @@
     $('cmdLightingUp').addEventListener('click', () => {
       state.lightIdx = Math.min(LIGHT_LEVELS.length - 1, state.lightIdx + 1);
       const v = LIGHT_LEVELS[state.lightIdx];
-      document.documentElement.style.setProperty('--book-light', String(v));
+      const bookEl = $('book');
+      if (bookEl) bookEl.style.filter = Math.abs(v - 1) < 0.01 ? '' : `brightness(${v})`;
       if (state.book3d) state.book3d.setLighting(v);
       $('stLight').textContent = `${Math.round(v * 100)}%`;
     });
     $('cmdLightingDown').addEventListener('click', () => {
       state.lightIdx = Math.max(0, state.lightIdx - 1);
       const v = LIGHT_LEVELS[state.lightIdx];
-      document.documentElement.style.setProperty('--book-light', String(v));
+      const bookEl = $('book');
+      if (bookEl) bookEl.style.filter = Math.abs(v - 1) < 0.01 ? '' : `brightness(${v})`;
       if (state.book3d) state.book3d.setLighting(v);
       $('stLight').textContent = `${Math.round(v * 100)}%`;
     });
@@ -1386,9 +1484,10 @@
             url: `/api/books/${encodeURIComponent(state.book.id)}/file`,
             rangeChunkSize: 65536,
           }).promise;
-          state.pageUrlCache.clear();
-          state.thumbCache.clear();
+          clearUrlCache(state.pageUrlCache);
+          clearUrlCache(state.thumbCache);
           state.thumbsLoadedFor = null;
+          state.thumbsSeq++;
           if (state.book3d) state.book3d.clearTexCache();
           renderCurrentSpread();
         } catch (_) {}
