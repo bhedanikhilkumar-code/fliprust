@@ -135,16 +135,24 @@ export class Book3DEngine {
     this.renderer = new THREE.WebGLRenderer({
       alpha: true,
       antialias: true,
-      powerPreference: 'high-performance',
+      powerPreference: 'default',
+      failIfMajorPerformanceCaveat: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
     this.renderer.setSize(w, h);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = false;
 
     this.canvas = this.renderer.domElement;
-    this.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;will-change:transform;';
+    this.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;';
+    this._onContextLost = (e) => {
+      e.preventDefault();
+      this._lost = true;
+      cancelAnimationFrame(this._raf);
+      if (this.cb.onContextLost) this.cb.onContextLost();
+    };
+    this.canvas.addEventListener('webglcontextlost', this._onContextLost, false);
     this.container.appendChild(this.canvas);
 
     // Bright, crisp editorial lighting (preserves exact PDF/brochure colors!)
@@ -531,6 +539,7 @@ export class Book3DEngine {
   }
 
   fitCamera() {
+    if (this._lost) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     if (w < 10 || h < 10) return;
@@ -606,7 +615,10 @@ export class Book3DEngine {
           if (img.decode) await img.decode().catch(() => {});
           const natW = img.naturalWidth || 1000;
           const natH = img.naturalHeight || Math.round(natW / this.aspect);
-          const targetW = Math.min(1800, Math.max(1280, natW));
+          const isCompact = (this.container.clientWidth || window.innerWidth) < 600;
+          const targetW = isCompact
+            ? Math.min(1080, Math.max(800, natW))
+            : Math.min(1600, Math.max(1080, natW));
           const targetH = Math.round(targetW * (natH / Math.max(1, natW)));
           const canvas = document.createElement('canvas');
           canvas.width = targetW;
@@ -623,7 +635,7 @@ export class Book3DEngine {
           tex.generateMipmaps = true;
           tex.minFilter = this.THREE.LinearMipmapLinearFilter;
           tex.magFilter = this.THREE.LinearFilter;
-          tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+          tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy() || 1);
           tex.needsUpdate = true;
           if (this.texCache.has(pageNum)) {
             this.texCache.get(pageNum).dispose();
@@ -1175,12 +1187,17 @@ export class Book3DEngine {
 
   dispose() {
     cancelAnimationFrame(this._raf);
+    if (this._onContextLost && this.canvas) {
+      this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+    }
     if (this._onWinPtrUp) window.removeEventListener('pointerup', this._onWinPtrUp);
     if (this._onWinPtrCancel) window.removeEventListener('pointercancel', this._onWinPtrCancel);
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
     }
+    this.texCache.forEach((t) => t.dispose());
+    this.texCache.clear();
     this.renderer.dispose();
     this.canvas.remove();
   }

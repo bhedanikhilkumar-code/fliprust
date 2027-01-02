@@ -251,6 +251,13 @@ body.bg-dark .hbtn { color: #f4f4f5; filter: none; }
   overflow: hidden;
   z-index: 2;
 }
+.page-slot.is-empty {
+  background: transparent;
+}
+.page-slot.is-empty .page-inner,
+.page-slot.is-empty .page-gutter {
+  display: none;
+}
 .slot-left { left: 0; }
 .slot-right { right: 0; }
 
@@ -435,7 +442,7 @@ body.bg-dark .hbtn { color: #f4f4f5; filter: none; }
   position: absolute;
   bottom: calc(100% + 4px);
   right: 0;
-  min-width: 185px;
+  min-width: 215px;
   background: #ffffff;
   border: 1px solid #dddddd;
   box-shadow: 3px 3px 3px rgba(200, 200, 200, 0.5);
@@ -461,7 +468,7 @@ body.bg-dark .hbtn { color: #f4f4f5; filter: none; }
 }
 .menu-item:hover { background: #eeeeee; }
 .menu-item.active { background: #e0e0e0; }
-.menu-item .st { font-size: 10.5px; font-weight: 700; color: #555; background: #f0f0f0; padding: 1px 5px; border-radius: 2px; }
+.menu-item .st { font-size: 10.5px; font-weight: 700; color: #555; background: #f0f0f0; padding: 1px 5px; border-radius: 2px; white-space: nowrap; flex-shrink: 0; }
 .v-menu .divider { height: 1px; background: #dddddd; margin: 0; }
 .menu-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 13px; color: #000; }
 .mini-btns { display: inline-flex; align-items: center; gap: 5px; }

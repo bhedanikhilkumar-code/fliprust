@@ -229,33 +229,57 @@ fn render_cover_svg(
         y += 30.0;
     }
 
+    let title_svg = if title.len() > 16 {
+        if let Some(pos) = title.find(' ') {
+            let (l1, l2) = title.split_at(pos);
+            format!(
+                r##"<text x="56" y="182" font-family="system-ui, -apple-system, sans-serif" font-size="50" font-weight="900" fill="#0f172a">{}</text>
+  <text x="56" y="236" font-family="system-ui, -apple-system, sans-serif" font-size="50" font-weight="900" fill="#0f172a">{}</text>"##,
+                esc(l1),
+                esc(l2.trim())
+            )
+        } else {
+            format!(
+                r##"<text x="56" y="218" font-family="system-ui, -apple-system, sans-serif" font-size="40" font-weight="900" fill="#0f172a">{}</text>"##,
+                esc(title)
+            )
+        }
+    } else {
+        format!(
+            r##"<text x="56" y="218" font-family="system-ui, -apple-system, sans-serif" font-size="46" font-weight="900" fill="#0f172a">{}</text>"##,
+            esc(title)
+        )
+    };
+
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0} {h:.0}" width="{w:.0}" height="{h:.0}">
   <rect width="{w:.0}" height="{h:.0}" fill="#ffffff"/>
   <circle cx="520" cy="250" r="175" fill="#f1f5f9"/>
   <rect x="56" y="64" width="170" height="32" rx="16" fill="#0f172a"/>
   <text x="141" y="85" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="1.4" fill="#ffffff">{}</text>
-  <text x="56" y="218" font-family="system-ui, -apple-system, sans-serif" font-size="54" font-weight="900" fill="#0f172a">{}</text>
-  <text x="56" y="274" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="600" fill="{accent}">{}</text>
+  {title_svg}
+  <text x="56" y="280" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="600" fill="{accent}">{}</text>
   <rect x="56" y="316" width="518" height="172" rx="18" fill="#1e1b4b"/>
-  <g transform="translate(88, 366)">
-    <text x="0" y="24" font-family="system-ui, sans-serif" font-size="40" font-weight="900" fill="#ffffff">PDF</text>
-    <text x="0" y="50" font-family="system-ui, sans-serif" font-size="13" fill="#c7d2fe">Brochures &amp; Books</text>
+  <g transform="translate(86, 372)">
+    <text x="0" y="26" font-family="system-ui, sans-serif" font-size="38" font-weight="900" fill="#ffffff">PDF</text>
+    <text x="0" y="52" font-family="system-ui, sans-serif" font-size="12.5" fill="#c7d2fe">Brochures &amp; Books</text>
   </g>
-  <line x1="258" y1="352" x2="258" y2="452" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
-  <g transform="translate(284, 366)">
-    <text x="0" y="24" font-family="system-ui, sans-serif" font-size="40" font-weight="900" fill="#fb923c">PPTX</text>
-    <text x="0" y="50" font-family="system-ui, sans-serif" font-size="13" fill="#c7d2fe">Slide Presentations</text>
+  <line x1="234" y1="354" x2="234" y2="450" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
+  <g transform="translate(262, 372)">
+    <text x="0" y="26" font-family="system-ui, sans-serif" font-size="38" font-weight="900" fill="#fb923c">PPTX</text>
+    <text x="0" y="52" font-family="system-ui, sans-serif" font-size="12.5" fill="#c7d2fe">Slide Decks</text>
   </g>
-  <text x="466" y="428" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#34d399">3D</text>
-  <text x="462" y="452" font-family="system-ui, sans-serif" font-size="11.5" fill="#cbd5e1">VIEW</text>
+  <line x1="436" y1="354" x2="436" y2="450" stroke="rgba(255,255,255,0.2)" stroke-width="1"/>
+  <g transform="translate(468, 372)">
+    <text x="0" y="26" font-family="system-ui, sans-serif" font-size="34" font-weight="800" fill="#34d399">3D</text>
+    <text x="2" y="52" font-family="system-ui, sans-serif" font-size="12" fill="#cbd5e1">VIEW</text>
+  </g>
   {b_svg}
   <line x1="56" y1="798" x2="574" y2="798" stroke="#e2e8f0" stroke-width="1.2"/>
   <text x="56" y="836" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#64748b">{}</text>
   <text x="574" y="836" text-anchor="end" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#0f172a">{page} / {total}</text>
 </svg>"##,
         esc(kicker),
-        esc(title),
         esc(subtitle),
         esc(footer)
     )
@@ -298,8 +322,8 @@ fn render_content_svg(
   <rect x="0" y="0" width="{w:.0}" height="10" fill="{accent}"/>
   <rect x="52" y="64" width="180" height="28" rx="14" fill="{accent}" fill-opacity="0.1"/>
   <text x="142" y="83" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="1.4" fill="{accent}">{}</text>
-  <text x="52" y="152" font-family="system-ui, -apple-system, sans-serif" font-size="36" font-weight="800" fill="#0f172a">{}</text>
-  <text x="52" y="192" font-family="system-ui, -apple-system, sans-serif" font-size="17" fill="#64748b">{}</text>
+  <text x="52" y="152" font-family="system-ui, -apple-system, sans-serif" font-size="33" font-weight="800" fill="#0f172a">{}</text>
+  <text x="52" y="192" font-family="system-ui, -apple-system, sans-serif" font-size="16" fill="#64748b">{}</text>
   <rect x="52" y="218" width="526" height="68" rx="14" fill="{accent}"/>
   <text x="76" y="248" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="rgba(255,255,255,0.75)">HIGHLIGHT</text>
   <text x="76" y="270" font-family="system-ui, sans-serif" font-size="15.5" font-weight="600" fill="#ffffff">{}</text>

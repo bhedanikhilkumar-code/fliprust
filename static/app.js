@@ -43,6 +43,7 @@
     book: null,
     pdfDoc: null,
     book3d: null,
+    webglDisabled: false,
     pageUrlCache: new Map(),
     thumbCache: new Map(),
     page: 1,
@@ -69,6 +70,7 @@
     bookW: 400,
     bookH: 560,
     thumbsLoadedFor: null,
+    flipGen: 0,
   };
 
   function getScreenDiagInches() {
@@ -325,12 +327,23 @@
   }
 
   function ensureBook3D() {
+    if (state.webglDisabled) return null;
     if (state.book3d) return state.book3d;
     if (!window.THREE || !window.Book3DEngine) return null;
     try {
       const container = $('webglStage');
       state.book3d = new window.Book3DEngine(window.THREE, container, {
         getPageUrl: (pg) => getPageImageUrl(pg, false),
+        onContextLost: () => {
+          console.info('WebGL context lost — switching smoothly to standard 3D viewer.');
+          state.webglDisabled = true;
+          const old = state.book3d;
+          state.book3d = null;
+          if (old) { try { old.dispose(); } catch (_) {} }
+          $('webglStage').classList.add('hidden');
+          $('bookViewport').classList.remove('hidden');
+          renderCurrentSpread();
+        },
         onFlipStart: () => {
           flushAnalytics();
           playFlipSound('start');
@@ -399,7 +412,13 @@
   }
 
   async function renderSlot(innerEl, pageNum) {
-    if (!pageNum) { innerEl.innerHTML = ''; return; }
+    const slotEl = innerEl.parentElement;
+    if (!pageNum) {
+      innerEl.innerHTML = '';
+      if (slotEl) slotEl.classList.add('is-empty');
+      return;
+    }
+    if (slotEl) slotEl.classList.remove('is-empty');
     const url = await getPageImageUrl(pageNum, false);
     if (!url) { innerEl.innerHTML = ''; return; }
     let img = innerEl.querySelector('img');
@@ -460,7 +479,19 @@
     }
   }
 
+  function cancelCssFlip() {
+    state.flipGen++;
+    state.flipping = false;
+    const cs = $('curveStage');
+    if (cs) {
+      cs.classList.add('hidden');
+      cs.innerHTML = '';
+    }
+    clearCastShadows();
+  }
+
   async function updateLayoutAndRender() {
+    if (state.flipping) cancelCssFlip();
     state.singleMode = isForcedSingleViewport();
     $('stSingle').textContent = state.manualModeOverride === null ? 'AUTO' : (state.singleMode ? 'ON' : 'OFF');
     await renderCurrentSpread();
@@ -557,18 +588,33 @@
   function applyCurveProgress(strips, t, isFwd) {
     const arch = Math.sin(t * Math.PI);
     const baseAngle = isFwd ? -180 * t : 180 * t;
+    const n = strips.length;
 
-    for (let i = 0; i < strips.length; i++) {
-      const frac = i / (strips.length - 1);
+    const shadeAt = (u) => {
+      const cu = Math.max(0, Math.min(1, u));
+      return Math.max(0, Math.min(0.24, arch * (0.03 + 0.18 * Math.sin(cu * Math.PI))));
+    };
+    const shineAt = (u) => {
+      const cu = Math.max(0, Math.min(1, u));
+      return Math.max(0, Math.min(0.16, arch * Math.sin(Math.min(1, cu * 1.45) * Math.PI) * 0.16));
+    };
+
+    for (let i = 0; i < n; i++) {
+      const f0 = i / n;
+      const f1 = (i + 1) / n;
       const angle = i === 0
         ? baseAngle * (0.94 + 0.06 * t) + (isFwd ? -1 : 1) * arch * 14
-        : (isFwd ? 1 : -1) * arch * (3.6 * (1 - frac * 0.6) - 1.2 * frac);
+        : (isFwd ? 1 : -1) * arch * (3.6 * (1 - f0 * 0.6) - 1.2 * f0);
       strips[i].strip.style.transform = `rotateY(${angle.toFixed(2)}deg)`;
 
-      const shade = Math.max(0, Math.min(0.32, arch * (0.04 + 0.24 * Math.sin(frac * Math.PI))));
-      const shine = Math.max(0, Math.min(0.22, arch * Math.sin(Math.min(1, frac * 1.6) * Math.PI) * 0.22));
-      strips[i].fl.style.background = `linear-gradient(90deg, rgba(0,0,0,${shade.toFixed(3)}), rgba(255,255,255,${shine.toFixed(3)}))`;
-      strips[i].bl.style.background = `linear-gradient(270deg, rgba(0,0,0,${shade.toFixed(3)}), rgba(255,255,255,${shine.toFixed(3)}))`;
+      // Continuous shade across adjacent strip boundaries (zero vertical striping)
+      const s0 = shadeAt(f0) - shineAt(f0) * 0.5;
+      const s1 = shadeAt(f1) - shineAt(f1) * 0.5;
+      const c0 = s0 >= 0 ? `rgba(0,0,0,${s0.toFixed(3)})` : `rgba(255,255,255,${(-s0).toFixed(3)})`;
+      const c1 = s1 >= 0 ? `rgba(0,0,0,${s1.toFixed(3)})` : `rgba(255,255,255,${(-s1).toFixed(3)})`;
+      const dir = isFwd ? '90deg' : '270deg';
+      strips[i].fl.style.background = `linear-gradient(${dir}, ${c0}, ${c1})`;
+      strips[i].bl.style.background = `linear-gradient(${isFwd ? '270deg' : '90deg'}, ${c0}, ${c1})`;
     }
 
     const castL = $('castLeft');
@@ -606,9 +652,9 @@
   // Critically damped spring-sigmoid physics solver (RK4 step)
   function stepFlipSpring(pos, vel, target, dt) {
     const accel = (p, v) => {
-      const clampedDiff = Math.max(-2, Math.min(2, 10 * (p - target)));
-      const force = 26 * (2 / (1 + Math.exp(clampedDiff)) - 1);
-      return force - 8.2 * v;
+      const clampedDiff = Math.max(-2.2, Math.min(2.2, 10.5 * (p - target)));
+      const force = 44 * (2 / (1 + Math.exp(clampedDiff)) - 1);
+      return force - 10.2 * v;
     };
     const k1v = accel(pos, vel);
     const k1x = vel;
@@ -624,12 +670,13 @@
     ];
   }
 
-  async function animateSpringFlip(strips, startT, startVel, targetT, isFwd) {
+  async function animateSpringFlip(strips, startT, startVel, targetT, isFwd, gen = state.flipGen) {
     let t = startT;
     let v = startVel;
     let last = performance.now();
-    await new Promise((resolve) => {
+    return new Promise((resolve) => {
       function tick(now) {
+        if (gen !== state.flipGen) { resolve(false); return; }
         const dt = Math.min(0.032, (now - last) / 1000);
         last = now;
         const subSteps = 3;
@@ -639,9 +686,9 @@
         }
         const clamped = Math.max(0, Math.min(1, t));
         applyCurveProgress(strips, clamped, isFwd);
-        if (Math.abs(targetT - t) < 0.004 && Math.abs(v) < 0.05) {
+        if (Math.abs(targetT - t) < 0.006 && Math.abs(v) < 0.08) {
           applyCurveProgress(strips, targetT, isFwd);
-          resolve();
+          resolve(true);
         } else {
           requestAnimationFrame(tick);
         }
@@ -692,7 +739,8 @@
     return { strips, targetPage, isFwd };
   }
 
-  async function finishTurnSession(session, commit) {
+  async function finishTurnSession(session, commit, gen = state.flipGen) {
+    if (gen !== state.flipGen) return;
     if (commit) {
       playFlipSound('end');
       state.page = session.targetPage;
@@ -713,14 +761,16 @@
       return;
     }
 
+    const gen = ++state.flipGen;
     state.flipping = true;
     flushAnalytics();
     playFlipSound('start');
 
     const isFwd = direction === 'forward';
     const session = await prepareTurnSession(targetPage, isFwd);
-    await animateSpringFlip(session.strips, 0, 1.35, 1, isFwd);
-    await finishTurnSession(session, true);
+    if (gen !== state.flipGen) return;
+    const ok = await animateSpringFlip(session.strips, 0, 2.0, 1, isFwd, gen);
+    if (ok) await finishTurnSession(session, true, gen);
   }
 
   function stepNext() { if (!state.book) return; const t = nextTargetPage(); if (t !== state.page) flipTo(t, 'forward'); }
@@ -953,19 +1003,21 @@
         const wantFwd = state.rtl ? dx > 0 : dx < 0;
         const target = wantFwd ? nextTargetPage() : prevTargetPage();
         if (target !== state.page) {
+          const gen = ++state.flipGen;
           state.flipping = true;
           flushAnalytics();
           playFlipSound('start');
-          dragTurn = { pending: true, progress: 0, isFwd: wantFwd, target };
+          dragTurn = { pending: true, progress: 0, isFwd: wantFwd, target, gen };
           const session = await prepareTurnSession(target, wantFwd);
-          if (dragTurn) {
+          if (gen !== state.flipGen) return;
+          if (dragTurn && dragTurn.gen === gen) {
             dragTurn.session = session;
             dragTurn.pending = false;
             applyCurveProgress(session.strips, dragTurn.progress, wantFwd);
           } else {
             // Pointer already lifted before async prep finished
-            await animateSpringFlip(session.strips, 0, 1.35, 1, wantFwd);
-            await finishTurnSession(session, true);
+            const ok = await animateSpringFlip(session.strips, 0, 2.0, 1, wantFwd, gen);
+            if (ok) await finishTurnSession(session, true, gen);
           }
         }
       }
@@ -987,8 +1039,8 @@
         if (!active.pending && active.session) {
           const commit = active.progress > 0.36 || fastFlick;
           const curT = active.progress;
-          await animateSpringFlip(active.session.strips, curT, commit ? 1.1 : -1.1, commit ? 1 : 0, active.isFwd);
-          await finishTurnSession(active.session, commit);
+          const ok = await animateSpringFlip(active.session.strips, curT, commit ? 1.8 : -1.8, commit ? 1 : 0, active.isFwd, active.gen);
+          if (ok) await finishTurnSession(active.session, commit, active.gen);
         }
       } else if (pStart && !dragMoved && state.scaleIdx === 0) {
         // Simple tap/click on outer edge zones turns page
