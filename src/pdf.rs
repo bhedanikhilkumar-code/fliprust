@@ -35,7 +35,7 @@ pub fn parse_pdf(
 
     let default_w = page_boxes.first().map(|b| b.0).unwrap_or(595.28);
     let default_h = page_boxes.first().map(|b| b.1).unwrap_or(841.89);
-    let aspect_ratio = if default_h > 0.0 {
+    let aspect_ratio = if default_w.is_finite() && default_h.is_finite() && default_h > 0.0 {
         (default_w / default_h).clamp(0.4, 3.0)
     } else {
         0.707
@@ -105,6 +105,15 @@ fn latin1_string(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
 
+#[inline]
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
 fn extract_pages_count(s: &str) -> usize {
     let mut best = 0usize;
     let mut search = s;
@@ -112,7 +121,7 @@ fn extract_pages_count(s: &str) -> usize {
         let rest = &search[pos + 5..];
         let trimmed = rest.trim_start();
         if trimmed.starts_with("/Pages") {
-            let window = &trimmed[..trimmed.len().min(320)];
+            let window = &trimmed[..floor_char_boundary(trimmed, 320)];
             if let Some(cpos) = window.find("/Count") {
                 let num_part = window[cpos + 6..].trim_start();
                 let digits: String = num_part.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -142,7 +151,7 @@ fn extract_page_boxes(s: &str) -> Vec<(f64, f64)> {
                 if nums.len() == 4 {
                     let w = (nums[2] - nums[0]).abs();
                     let h = (nums[3] - nums[1]).abs();
-                    if w > 10.0 && h > 10.0 {
+                    if w.is_finite() && h.is_finite() && w > 10.0 && h > 10.0 {
                         boxes.push((w, h));
                     }
                 }
@@ -201,12 +210,20 @@ fn parse_pdf_literal(after: &str) -> Option<String> {
                     }
                     out.push(')');
                 }
-                _ => out.push(ch),
+                _ => {
+                    if out.len() > 1024 {
+                        return None;
+                    }
+                    out.push(ch);
+                }
             }
         }
         None
     } else if after.starts_with('<') {
         let end = after.find('>')?;
+        if end > 4096 {
+            return None;
+        }
         let hex: String = after[1..end].chars().filter(|c| c.is_ascii_hexdigit()).collect();
         let mut bytes = Vec::with_capacity(hex.len() / 2);
         let chars: Vec<char> = hex.chars().collect();
@@ -244,13 +261,16 @@ fn extract_bookmarks(s: &str, page_count: usize) -> Vec<Bookmark> {
     let mut search = s;
     let mut idx = 0usize;
     while let Some(pos) = search.find("/Title") {
-        let before = &s[s.len().saturating_sub(search.len()).saturating_sub(80)..s.len() - search.len() + pos];
+        let abs_pos = s.len() - search.len() + pos;
+        let b_start = floor_char_boundary(s, abs_pos.saturating_sub(80));
+        let before = &s[b_start..abs_pos];
         let after = search[pos + 6..].trim_start();
+        let after_win = &after[..floor_char_boundary(after, 200)];
         let looks_like_outline = before.contains("/Parent")
             || before.contains("/Next")
             || before.contains("/Prev")
-            || after[..after.len().min(200)].contains("/Dest")
-            || after[..after.len().min(200)].contains("/A");
+            || after_win.contains("/Dest")
+            || after_win.contains("/A");
         if looks_like_outline {
             if let Some(title) = parse_pdf_literal(after) {
                 let clean = title.trim().to_string();
@@ -276,6 +296,7 @@ fn extract_bookmarks(s: &str, page_count: usize) -> Vec<Bookmark> {
 fn extract_stream_texts(bytes: &[u8]) -> Vec<String> {
     let mut texts = Vec::new();
     let mut i = 0;
+    let mut decoded_streams = 0usize;
     let needle = b"stream";
     let end_needle = b"endstream";
 
@@ -323,6 +344,7 @@ fn extract_stream_texts(bytes: &[u8]) -> Vec<String> {
             None
         };
 
+        decoded_streams += 1;
         if let Some(buf) = decoded {
             let content = latin1_string(&buf);
             if content.contains("BT") && (content.contains("Tj") || content.contains("TJ")) {
@@ -333,7 +355,7 @@ fn extract_stream_texts(bytes: &[u8]) -> Vec<String> {
             }
         }
         i = data_start + end_rel + end_needle.len();
-        if texts.len() >= 500 {
+        if texts.len() >= 500 || decoded_streams >= 1500 {
             break;
         }
     }
@@ -384,6 +406,9 @@ fn extract_pdf_text_operators(content: &str) -> String {
                     out.push(' ');
                 }
                 out.push_str(&s);
+                if out.len() >= 16_384 {
+                    break;
+                }
             }
             continue;
         }
@@ -400,10 +425,19 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' | '\r' | '\t' => out.push(c),
+            c if (c as u32) < 0x20 => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn render_pdf_fallback_svg(
@@ -503,5 +537,20 @@ endobj
         assert!(entry.meta.aspect_ratio > 0.7 && entry.meta.aspect_ratio < 0.85);
         assert!(entry.page_texts[0].contains("Hello FlipRust World"));
         assert!(entry.svg_pages[0].starts_with("<svg"));
+    }
+
+    #[test]
+    fn handles_high_bytes_nan_mediabox_and_control_chars_without_panic() {
+        let mut sample = b"%PDF-1.4\n1 0 obj << /Type /Pages ".to_vec();
+        sample.extend(std::iter::repeat_n(0xE9u8, 400));
+        sample.extend_from_slice(b" /Count 1 >> endobj\n2 0 obj << /Type /Page /MediaBox [0 0 NaN inf] >> endobj\n3 0 obj << /Parent 1 0 R ");
+        sample.extend(std::iter::repeat_n(0xFFu8, 120));
+        sample.extend_from_slice(b" /Title (Ch\x00apter 1) /Dest [");
+        sample.extend(std::iter::repeat_n(0xC3u8, 260));
+        sample.extend_from_slice(b"] >> endobj\n%%EOF");
+        let entry = parse_pdf(&sample, "b1".into(), "bin.pdf".into(), PathBuf::from("bin.pdf")).unwrap();
+        assert_eq!(entry.meta.page_count, 1);
+        assert!(entry.meta.aspect_ratio.is_finite());
+        assert!(!entry.svg_pages[0].contains('\x00'));
     }
 }

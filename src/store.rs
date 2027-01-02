@@ -161,7 +161,12 @@ impl BookStore {
     }
 
     pub fn search(&self, id: &str, query: &str) -> Vec<SearchHit> {
-        let q = query.trim().to_lowercase();
+        let q = query
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>()
+            .to_lowercase();
         if q.is_empty() {
             return vec![];
         }
@@ -184,6 +189,9 @@ impl BookStore {
                     snippet,
                     count,
                 });
+                if hits.len() >= 100 {
+                    break;
+                }
             }
         }
         hits
@@ -192,7 +200,7 @@ impl BookStore {
     pub fn record_view(&self, id: &str) -> Option<BookAnalytics> {
         let mut map = self.entries.write().ok()?;
         let entry = map.get_mut(id)?;
-        entry.analytics.total_views += 1;
+        entry.analytics.total_views = entry.analytics.total_views.saturating_add(1);
         entry.analytics.last_viewed_at = Self::now_secs();
         Some(entry.analytics.clone())
     }
@@ -203,7 +211,8 @@ impl BookStore {
         let entry = map.get_mut(id)?;
         for &p in pages {
             if p >= 1 && p <= entry.meta.page_count {
-                *entry.analytics.page_time_seconds.entry(p).or_insert(0) += clamped;
+                let slot = entry.analytics.page_time_seconds.entry(p).or_insert(0);
+                *slot = slot.saturating_add(clamped);
             }
         }
         entry.analytics.last_viewed_at = Self::now_secs();
@@ -257,12 +266,20 @@ impl BookStore {
             Ok(r) => r,
             Err(_) => return,
         };
+        let uploads_root = fs::canonicalize(self.data_dir.join("uploads")).ok();
         for rec in records.into_iter().rev() {
             let path = Path::new(&rec.file_path);
-            if !path.exists() {
+            let Ok(canon) = fs::canonicalize(path) else {
+                continue;
+            };
+            if let Some(ref root) = uploads_root {
+                if !canon.starts_with(root) {
+                    continue;
+                }
+            } else {
                 continue;
             }
-            let bytes = match fs::read(path) {
+            let bytes = match fs::read(&canon) {
                 Ok(b) => b,
                 Err(_) => continue,
             };
@@ -271,13 +288,13 @@ impl BookStore {
                     &bytes,
                     rec.id.clone(),
                     rec.filename.clone(),
-                    path.to_path_buf(),
+                    canon,
                 ),
                 BookFormat::Pptx => crate::pptx::parse_pptx(
                     &bytes,
                     rec.id.clone(),
                     rec.filename.clone(),
-                    path.to_path_buf(),
+                    canon,
                 ),
                 BookFormat::Demo => continue,
             };
@@ -327,7 +344,11 @@ impl BookStore {
                 .collect()
         };
         if let Ok(json) = serde_json::to_string_pretty(&records) {
-            let _ = fs::write(self.data_dir.join("library.json"), json);
+            let idx_path = self.data_dir.join("library.json");
+            let tmp_path = self.data_dir.join("library.json.tmp");
+            if fs::write(&tmp_path, json).is_ok() {
+                let _ = fs::rename(&tmp_path, &idx_path);
+            }
         }
     }
 }
@@ -343,13 +364,13 @@ struct PersistedRecord {
 
 fn build_snippet(text: &str, query_lower: &str) -> String {
     let lower = text.to_lowercase();
-    let idx = lower.find(query_lower).unwrap_or(0);
-    // Find safe char boundaries around match
+    let idx = lower.find(query_lower).unwrap_or(0).min(text.len());
+    // Find safe char boundaries around match (safe under Unicode case expansion)
     let mut start = idx.saturating_sub(42);
     while start > 0 && !text.is_char_boundary(start) {
         start -= 1;
     }
-    let mut end = (idx + query_lower.len() + 68).min(text.len());
+    let mut end = idx.saturating_add(query_lower.len()).saturating_add(68).min(text.len());
     while end < text.len() && !text.is_char_boundary(end) {
         end += 1;
     }
@@ -371,10 +392,37 @@ pub fn sanitize_title(filename: &str) -> String {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled Flipbook");
-    let cleaned = base.replace(['_', '-'], " ").trim().to_string();
-    if cleaned.is_empty() {
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '_' || c == '-' { ' ' } else { c })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
         "Untitled Flipbook".to_string()
     } else {
-        cleaned
+        trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_title_strips_control_and_caps_len() {
+        let raw = format!("my_file-name\r\n{}.pdf", "a".repeat(200));
+        let clean = sanitize_title(&raw);
+        assert!(!clean.contains('\r') && !clean.contains('\n'));
+        assert!(clean.chars().count() <= 120);
+        assert!(clean.starts_with("my file name"));
+    }
+
+    #[test]
+    fn build_snippet_handles_unicode_case_expansion() {
+        let text = format!("{} target word", "İ".repeat(60));
+        let snip = build_snippet(&text, "target");
+        assert!(!snip.is_empty());
     }
 }

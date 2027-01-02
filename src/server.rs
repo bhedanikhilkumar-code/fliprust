@@ -5,8 +5,8 @@
 use crate::store::{BookFormat, BookStore};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
@@ -19,6 +19,9 @@ const BOOK3D_JS: &str = include_str!("../static/book3d.js");
 const WOOD_BG_JPG: &[u8] = include_bytes!("../static/wood-bg.jpg");
 
 const MAX_UPLOAD_BYTES: usize = 80 * 1024 * 1024; // 80 MB
+const MAX_BODY_BYTES: usize = MAX_UPLOAD_BYTES + 2 * 1024 * 1024;
+const MAX_HEADER_LINE: usize = 16 * 1024;
+const MAX_HEADERS: usize = 64;
 
 pub fn serve(addr: &str, store: Arc<BookStore>) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr)?;
@@ -49,7 +52,9 @@ struct Request {
 fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Result<()> {
     let req = match read_request(&mut stream) {
         Ok(Some(r)) => r,
-        _ => return Ok(()),
+        Ok(None) => return Ok(()),
+        Err(ReadReqError::Http(code, msg)) => return send_json_error(&mut stream, code, msg),
+        Err(ReadReqError::Io) => return Ok(()),
     };
 
     if req.method == "OPTIONS" {
@@ -188,7 +193,11 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                             "OK",
                             "image/svg+xml; charset=utf-8",
                             svg.as_bytes(),
-                            &[("Cache-Control", "no-cache, must-revalidate")],
+                            &[
+                                ("Cache-Control", "no-cache, must-revalidate"),
+                                ("X-Content-Type-Options", "nosniff"),
+                                ("Content-Security-Policy", "sandbox"),
+                            ],
                         );
                     }
                     None => return send_json_error(&mut stream, 404, "Page not found"),
@@ -204,7 +213,11 @@ fn handle_connection(mut stream: TcpStream, store: &BookStore) -> std::io::Resul
                             "OK",
                             &asset.content_type,
                             &asset.data,
-                            &[("Cache-Control", "public, max-age=86400")],
+                            &[
+                                ("Cache-Control", "public, max-age=86400"),
+                                ("X-Content-Type-Options", "nosniff"),
+                                ("Content-Security-Policy", "sandbox"),
+                            ],
                         );
                     }
                     None => return send_json_error(&mut stream, 404, "Media not found"),
@@ -236,7 +249,7 @@ fn handle_upload(stream: &mut TcpStream, req: &Request, store: &BookStore) -> st
         .map(|s| s.as_str())
         .unwrap_or("");
 
-    let (filename, bytes) = if ct.to_lowercase().contains("multipart/form-data") {
+    let (raw_filename, bytes) = if ct.to_lowercase().contains("multipart/form-data") {
         let boundary = match extract_boundary(ct) {
             Some(b) => b,
             None => return send_json_error(stream, 400, "Missing multipart boundary"),
@@ -254,6 +267,7 @@ fn handle_upload(stream: &mut TcpStream, req: &Request, store: &BookStore) -> st
             .unwrap_or_else(|| "upload.pdf".into());
         (fname, req.body.clone())
     };
+    let filename = sanitize_filename(&raw_filename);
 
     if bytes.is_empty() {
         return send_json_error(stream, 400, "Uploaded file is empty");
@@ -310,8 +324,12 @@ fn handle_file_download(
         Some(v) => v,
         None => return send_json_error(stream, 404, "Raw file unavailable for this book"),
     };
-    let data = match fs::read(&path) {
-        Ok(d) => d,
+    let mut file = match File::open(&path) {
+        Ok(f) => f,
+        Err(_) => return send_json_error(stream, 404, "Stored file missing"),
+    };
+    let total = match file.metadata() {
+        Ok(m) => m.len(),
         Err(_) => return send_json_error(stream, 404, "Stored file missing"),
     };
     let ct = match format {
@@ -319,41 +337,52 @@ fn handle_file_download(
         BookFormat::Pptx => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         BookFormat::Demo => "application/octet-stream",
     };
-    let total = data.len();
-    let safe_name = filename.replace('"', "");
+    let safe_name = sanitize_filename(&filename);
     let disp = format!(r#"inline; filename="{safe_name}""#);
 
-    // Handle HTTP Range header for instant PDF streaming
+    // Handle HTTP Range header for instant PDF streaming without buffering full file in RAM
     if let Some(range_hdr) = req.headers.get("range") {
         if let Some((start, end)) = parse_byte_range(range_hdr, total) {
-            let slice = &data[start..=end];
+            let len = end - start + 1;
             let cr = format!("bytes {start}-{end}/{total}");
-            return send_response(
-                stream,
-                206,
-                "Partial Content",
-                ct,
-                slice,
-                &[
-                    ("Accept-Ranges", "bytes"),
-                    ("Content-Range", &cr),
-                    ("Content-Disposition", &disp),
-                ],
-            );
+            if file.seek(SeekFrom::Start(start)).is_ok() {
+                write_response_headers(
+                    stream,
+                    206,
+                    "Partial Content",
+                    ct,
+                    len,
+                    &[
+                        ("Accept-Ranges", "bytes"),
+                        ("Content-Range", &cr),
+                        ("Content-Disposition", &disp),
+                        ("X-Content-Type-Options", "nosniff"),
+                    ],
+                )?;
+                if len > 0 {
+                    io::copy(&mut file.take(len), stream)?;
+                }
+                return stream.flush();
+            }
         }
     }
 
-    send_response(
+    write_response_headers(
         stream,
         200,
         "OK",
         ct,
-        &data,
+        total,
         &[
             ("Accept-Ranges", "bytes"),
             ("Content-Disposition", &disp),
+            ("X-Content-Type-Options", "nosniff"),
         ],
-    )
+    )?;
+    if total > 0 {
+        io::copy(&mut file.take(total), stream)?;
+    }
+    stream.flush()
 }
 
 #[derive(Deserialize)]
@@ -387,16 +416,53 @@ fn handle_analytics_post(
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut req_line = String::new();
-    let n = reader.read_line(&mut req_line)?;
-    if n == 0 {
+enum ReadReqError {
+    Http(u16, &'static str),
+    Io,
+}
+
+impl From<io::Error> for ReadReqError {
+    fn from(_: io::Error) -> Self {
+        Self::Io
+    }
+}
+
+fn read_line_limited<R: BufRead>(reader: &mut R, limit: usize) -> Result<Option<String>, ReadReqError> {
+    let mut buf = Vec::new();
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
+            if buf.len() + nl + 1 > limit {
+                return Err(ReadReqError::Http(431, "Header line too large"));
+            }
+            buf.extend_from_slice(&avail[..=nl]);
+            reader.consume(nl + 1);
+            break;
+        }
+        if buf.len() + avail.len() > limit {
+            return Err(ReadReqError::Http(431, "Header line too large"));
+        }
+        let n = avail.len();
+        buf.extend_from_slice(avail);
+        reader.consume(n);
+    }
+    if buf.is_empty() {
         return Ok(None);
     }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, ReadReqError> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let Some(req_line) = read_line_limited(&mut reader, MAX_HEADER_LINE)? else {
+        return Ok(None);
+    };
     let parts: Vec<&str> = req_line.trim_end().split_whitespace().collect();
     if parts.len() < 2 {
-        return Ok(None);
+        return Err(ReadReqError::Http(400, "Malformed HTTP request line"));
     }
     let method = parts[0].to_uppercase();
     let full_target = parts[1];
@@ -410,26 +476,38 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
 
     let mut headers = HashMap::new();
     let mut content_length = 0usize;
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        let len = reader.read_line(&mut line)?;
-        if len == 0 || line == "\r\n" || line == "\n" {
+        let Some(line) = read_line_limited(&mut reader, MAX_HEADER_LINE)? else {
             break;
+        };
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADERS {
+            return Err(ReadReqError::Http(431, "Too many request headers"));
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0);
+                content_length = val
+                    .parse::<usize>()
+                    .map_err(|_| ReadReqError::Http(400, "Invalid Content-Length header"))?;
             }
             headers.insert(key, val);
         }
     }
 
-    let clamped = content_length.min(MAX_UPLOAD_BYTES + 2 * 1024 * 1024);
-    let mut body = vec![0u8; clamped];
-    if clamped > 0 {
-        reader.read_exact(&mut body)?;
+    if content_length > MAX_BODY_BYTES {
+        return Err(ReadReqError::Http(413, "Payload exceeds 80 MB limit"));
+    }
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader
+            .read_exact(&mut body)
+            .map_err(|_| ReadReqError::Http(400, "Incomplete request body"))?;
     }
 
     Ok(Some(Request {
@@ -465,9 +543,28 @@ fn send_json_error(stream: &mut TcpStream, code: u16, msg: &str) -> std::io::Res
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Entity",
+        431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     };
     send_json(stream, code, status, &serde_json::json!({ "error": msg }))
+}
+
+fn write_response_headers(
+    stream: &mut TcpStream,
+    code: u16,
+    status: &str,
+    content_type: &str,
+    content_len: u64,
+    extra: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let mut hdr = format!(
+        "HTTP/1.1 {code} {status}\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Filename\r\nConnection: close\r\n",
+    );
+    for (k, v) in extra {
+        hdr.push_str(&format!("{k}: {v}\r\n"));
+    }
+    hdr.push_str("\r\n");
+    stream.write_all(hdr.as_bytes())
 }
 
 fn send_response(
@@ -478,26 +575,36 @@ fn send_response(
     body: &[u8],
     extra: &[(&str, &str)],
 ) -> std::io::Result<()> {
-    let mut hdr = format!(
-        "HTTP/1.1 {code} {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Filename\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (k, v) in extra {
-        hdr.push_str(&format!("{k}: {v}\r\n"));
-    }
-    hdr.push_str("\r\n");
-    stream.write_all(hdr.as_bytes())?;
+    write_response_headers(stream, code, status, content_type, body.len() as u64, extra)?;
     if !body.is_empty() {
         stream.write_all(body)?;
     }
     stream.flush()
 }
 
+fn sanitize_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| !c.is_control() && c != '"' && c != '\\')
+        .take(160)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "document".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn extract_boundary(ct: &str) -> Option<String> {
     for part in ct.split(';') {
         let p = part.trim();
-        if let Some(b) = p.strip_prefix("boundary=") {
-            return Some(b.trim_matches('"').to_string());
+        if p.len() >= 9 && p[..9].eq_ignore_ascii_case("boundary=") {
+            let b = p[9..].trim().trim_matches('"');
+            if !b.is_empty() && b.len() <= 200 {
+                return Some(b.to_string());
+            }
         }
     }
     None
@@ -545,7 +652,8 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Option<(String, Vec<u8>)> {
 }
 
 fn extract_filename_header(hdr: &str) -> Option<String> {
-    let idx = hdr.find("filename=")?;
+    let lower = hdr.to_ascii_lowercase();
+    let idx = lower.find("filename=")?;
     let rest = &hdr[idx + 9..];
     if let Some(q) = rest.strip_prefix('"') {
         let end = q.find('"')?;
@@ -561,22 +669,25 @@ fn extract_filename_header(hdr: &str) -> Option<String> {
     }
 }
 
-fn parse_byte_range(hdr: &str, total: usize) -> Option<(usize, usize)> {
+fn parse_byte_range(hdr: &str, total: u64) -> Option<(u64, u64)> {
     let r = hdr.trim().strip_prefix("bytes=")?;
     let (s, e) = r.split_once('-')?;
     if total == 0 {
         return None;
     }
     let start = if s.is_empty() {
-        let suffix = e.parse::<usize>().ok()?;
+        let suffix = e.parse::<u64>().ok()?;
+        if suffix == 0 {
+            return None;
+        }
         total.saturating_sub(suffix)
     } else {
-        s.parse::<usize>().ok()?
+        s.parse::<u64>().ok()?
     };
     let end = if e.is_empty() || s.is_empty() {
         total - 1
     } else {
-        e.parse::<usize>().ok()?.min(total - 1)
+        e.parse::<u64>().ok()?.min(total - 1)
     };
     if start <= end && start < total {
         Some((start, end))
@@ -638,4 +749,32 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_crlf_and_paths_in_filenames() {
+        assert_eq!(sanitize_filename("../../evil\r\nX-Inject: 1\".pdf"), "evilX-Inject: 1.pdf");
+        assert_eq!(sanitize_filename("C:\\tmp\\deck.pptx"), "deck.pptx");
+        assert_eq!(sanitize_filename("\r\n\"\\"), "document");
+    }
+
+    #[test]
+    fn parses_boundaries_filenames_and_ranges_safely() {
+        assert_eq!(extract_boundary("multipart/form-data; BOUNDARY=\"abc123\"").as_deref(), Some("abc123"));
+        assert!(extract_boundary("multipart/form-data; boundary=\"\"").is_none());
+        assert_eq!(extract_boundary(&format!("multipart/form-data; boundary={}", "x".repeat(201))), None);
+        assert_eq!(
+            extract_filename_header("Content-Disposition: form-data; name=\"file\"; FILENAME=\"a.pdf\"").as_deref(),
+            Some("a.pdf")
+        );
+        assert_eq!(parse_byte_range("bytes=0-7", 100), Some((0, 7)));
+        assert_eq!(parse_byte_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(parse_byte_range("bytes=-0", 100), None);
+        assert_eq!(parse_byte_range("bytes=50-10", 100), None);
+        assert_eq!(parse_byte_range("bytes=100-120", 100), None);
+    }
 }

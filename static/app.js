@@ -224,6 +224,12 @@
       const meta = await res.json();
 
       flushAnalytics();
+      if (state.autoPlayTimer) {
+        clearInterval(state.autoPlayTimer);
+        state.autoPlayTimer = null;
+        $('stPlay').textContent = 'OFF';
+      }
+      if (state.flipping) cancelCssFlip();
       state.book = meta;
       state.pdfDoc = null;
       clearUrlCache(state.pageUrlCache);
@@ -231,6 +237,8 @@
       state.thumbsLoadedFor = null;
       state.thumbsSeq++;
       clearTimeout(state.preloadTimer);
+      $('searchInput').value = '';
+      $('searchResults').innerHTML = '';
       state.page = Math.max(1, Math.min(initialPage, meta.page_count));
       state.panX = 0;
       state.panY = 0;
@@ -301,7 +309,9 @@
 
   async function getPageImageUrl(pageNum, isThumb = false) {
     if (!pageNum || !state.book || pageNum < 1 || pageNum > state.book.page_count) return null;
-    if (state.book.format === 'pdf' && state.pdfDoc) {
+    const bookId = state.book.id;
+    const pdfDoc = state.pdfDoc;
+    if (state.book.format === 'pdf' && pdfDoc) {
       const cache = isThumb ? state.thumbCache : state.pageUrlCache;
       if (cache.has(pageNum)) {
         const hit = cache.get(pageNum);
@@ -310,7 +320,8 @@
         return hit;
       }
       try {
-        const pg = await state.pdfDoc.getPage(pageNum);
+        const pg = await pdfDoc.getPage(pageNum);
+        if (!state.book || state.book.id !== bookId || state.pdfDoc !== pdfDoc) return null;
         const vp1 = pg.getViewport({ scale: 1 });
         const dpr = Math.min(IS_LOW_MEM ? 1.5 : 2, window.devicePixelRatio || 1);
         const targetW = isThumb
@@ -336,11 +347,17 @@
         }
         canvas.width = 0;
         canvas.height = 0;
+        if (!state.book || state.book.id !== bookId || state.pdfDoc !== pdfDoc) {
+          if (typeof url === 'string' && url.startsWith('blob:') && URL.revokeObjectURL) {
+            try { URL.revokeObjectURL(url); } catch (_) {}
+          }
+          return null;
+        }
         setUrlCache(cache, pageNum, url, isThumb ? MAX_THUMB_CACHE : MAX_URL_CACHE);
         return url;
       } catch (_) {}
     }
-    return `/api/books/${encodeURIComponent(state.book.id)}/page/${pageNum}.svg`;
+    return `/api/books/${encodeURIComponent(bookId)}/page/${pageNum}.svg`;
   }
 
   function updateBookSize(targetPage = state.page) {
@@ -941,15 +958,20 @@
   }
 
   let searchDebounce = null;
+  let searchSeq = 0;
   function handleSearchInput() {
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(async () => {
+      const seq = ++searchSeq;
       const q = $('searchInput').value.trim();
       const box = $('searchResults');
       if (!q || !state.book) { box.innerHTML = '<p class="muted" style="padding:6px">Enter text to search.</p>'; return; }
+      const bookId = state.book.id;
       box.innerHTML = '<p class="muted" style="padding:6px">Searching…</p>';
       try {
-        const hits = await (await fetch(`/api/books/${encodeURIComponent(state.book.id)}/search?q=${encodeURIComponent(q)}`)).json();
+        const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/search?q=${encodeURIComponent(q)}`);
+        const hits = res.ok ? await res.json() : [];
+        if (seq !== searchSeq || !state.book || state.book.id !== bookId) return;
         if (!hits.length) { box.innerHTML = `<p class="muted" style="padding:6px">No results for "${escapeHtml(q)}".</p>`; return; }
         box.innerHTML = '';
         hits.forEach((h) => {
@@ -965,7 +987,9 @@
           });
           box.appendChild(item);
         });
-      } catch (_) { box.innerHTML = '<p class="muted" style="padding:6px">Search failed.</p>'; }
+      } catch (_) {
+        if (seq === searchSeq) box.innerHTML = '<p class="muted" style="padding:6px">Search failed.</p>';
+      }
     }, 180);
   }
 
@@ -996,11 +1020,25 @@
   }
 
   async function deleteBook(id) {
-    const res = await fetch(`/api/books/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/books/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Delete failed');
+        return;
+      }
       showToast('Deleted');
       await fetchBooks();
-      if (state.book && state.book.id === id && state.books.length) openBook(state.books[0].id, 1);
+      if (state.book && state.book.id === id) {
+        if (state.autoPlayTimer) {
+          clearInterval(state.autoPlayTimer);
+          state.autoPlayTimer = null;
+          $('stPlay').textContent = 'OFF';
+        }
+        if (state.books.length) openBook(state.books[0].id, 1);
+      }
+    } catch (_) {
+      showToast('Delete failed');
     }
   }
 
@@ -1014,8 +1052,8 @@
       const form = new FormData();
       form.append('file', file);
       const res = await fetch('/api/upload', { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
       status.textContent = `Ready: ${data.title} (${data.page_count} pages)`;
       await fetchBooks();
       setTimeout(() => {
@@ -1055,6 +1093,11 @@
         pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
         pinchScale = state.scaleIdx;
         pStart = null;
+        if (dragTurn) {
+          dragTurn = null;
+          cancelCssFlip();
+          renderCurrentSpread();
+        }
         return;
       }
       pStart = { x: e.clientX, y: e.clientY, t: Date.now(), lastX: e.clientX, lastT: Date.now(), vx: 0 };
@@ -1119,7 +1162,8 @@
       }
       if (dragTurn && !dragTurn.pending && dragTurn.session) {
         const span = Math.max(160, state.pageW * 1.15);
-        const signed = dragTurn.isFwd ? -dx : dx;
+        const dirSign = state.rtl ? 1 : -1;
+        const signed = (dragTurn.isFwd ? dx : -dx) * dirSign;
         const t = Math.max(0.01, Math.min(0.99, signed / span));
         dragTurn.progress = t;
         applyCurveProgress(dragTurn.session.strips, t, dragTurn.isFwd);
@@ -1131,7 +1175,9 @@
       if (dragTurn) {
         const active = dragTurn;
         dragTurn = null;
-        const fastFlick = pStart ? (active.isFwd ? pStart.vx < -0.45 : pStart.vx > 0.45) : false;
+        const dirSign = state.rtl ? 1 : -1;
+        const fwdVx = pStart ? pStart.vx * dirSign : 0;
+        const fastFlick = active.isFwd ? fwdVx > 0.45 : fwdVx < -0.45;
         if (!active.pending && active.session) {
           const commit = active.progress > 0.36 || fastFlick;
           const curT = active.progress;
@@ -1235,8 +1281,15 @@
     let lastInpJump = { page: -1, at: 0 };
     const jumpFromInput = (raw) => {
       const n = parseInt(raw, 10);
-      if (Number.isNaN(n) || !state.book) return;
+      if (Number.isNaN(n) || !state.book) {
+        if (state.book) $('inpPage').value = String(state.page);
+        return;
+      }
       const clamped = Math.max(1, Math.min(state.book.page_count, n));
+      if (clamped === state.page) {
+        $('inpPage').value = String(state.page);
+        return;
+      }
       const now = Date.now();
       if (clamped === lastInpJump.page && now - lastInpJump.at < 200) return;
       lastInpJump = { page: clamped, at: now };
@@ -1330,8 +1383,8 @@
       else {
         $('stPlay').textContent = 'ON';
         state.autoPlayTimer = setInterval(() => {
-          if (!state.book) return;
-          if (state.page >= state.book.page_count) flipTo(1, 'backward');
+          if (!state.book || state.book.page_count <= 1) return;
+          if (nextTargetPage() === state.page) flipTo(1, 'backward');
           else stepNext();
         }, 3500);
       }
@@ -1514,7 +1567,10 @@
     await fetchBooks();
     const m = window.location.pathname.match(/^\/view\/([^/?#]+)/);
     const pg = parseInt(new URLSearchParams(window.location.search).get('page') || '1', 10) || 1;
-    const reqId = m ? decodeURIComponent(m[1]) : null;
+    let reqId = null;
+    if (m) {
+      try { reqId = decodeURIComponent(m[1]); } catch (_) {}
+    }
     const start = (reqId && state.books.find((b) => b.id === reqId)) || state.books[0];
     if (start) await openBook(start.id, pg);
   }

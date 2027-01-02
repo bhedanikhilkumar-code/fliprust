@@ -332,7 +332,7 @@
     try {
       const [THREE, { Book3DEngine }] = await Promise.all([
         import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js'),
-        import('/book3d.js?v=10'),
+        import('/book3d.js?v=11'),
       ]);
       window.THREE = THREE;
       window.Book3DEngine = Book3DEngine;
@@ -341,6 +341,6 @@
       console.info('WebGL 3D engine offline — using standard viewer.', err);
     }
   </script>
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

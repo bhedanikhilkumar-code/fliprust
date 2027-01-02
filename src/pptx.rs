@@ -108,17 +108,24 @@ pub fn parse_pptx(
     if slide_paths.is_empty() {
         return Err("PPTX contains no slides".into());
     }
+    slide_paths.truncate(500);
 
     // 3. Extract core title/author from docProps/core.xml
     let (core_title, core_author) = parse_core_props(&zip);
     let title = core_title.unwrap_or_else(|| sanitize_title(&filename));
     let author = core_author.unwrap_or_else(|| "Unknown".into());
 
-    // 4. Extract media assets from ppt/media/*
+    // 4. Extract media assets from ppt/media/* (capped total RAM budget)
     let mut media: HashMap<String, MediaAsset> = HashMap::new();
+    let mut total_media_bytes = 0usize;
+    const MAX_MEDIA_BYTES: usize = 48 * 1024 * 1024;
     for name in zip.entry_names() {
         if name.starts_with("ppt/media/") {
             if let Ok(data) = zip.read_entry(name) {
+                if total_media_bytes.saturating_add(data.len()) > MAX_MEDIA_BYTES {
+                    break;
+                }
+                total_media_bytes += data.len();
                 let short = name.trim_start_matches("ppt/media/").to_string();
                 let ct = guess_image_mime(&short).to_string();
                 media.insert(
@@ -133,7 +140,7 @@ pub fn parse_pptx(
     }
 
     // 5. Render each slide to crisp vector SVG + extract text, notes & bookmarks
-    let aspect_ratio = if slide_h_px > 0.0 {
+    let aspect_ratio = if slide_w_px.is_finite() && slide_h_px.is_finite() && slide_h_px > 0.0 {
         (slide_w_px / slide_h_px).clamp(0.4, 3.0)
     } else {
         16.0 / 9.0
@@ -488,8 +495,10 @@ fn render_slide_svg(
                             ..Default::default()
                         });
                     }
-                    "pPr" if cur_para.is_some() => {
-                        apply_ppr(&e, cur_para.as_mut().unwrap());
+                    "pPr" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            apply_ppr(&e, p);
+                        }
                     }
                     "r" if cur_para.is_some() => {
                         cur_run = Some(TextRun {
@@ -497,9 +506,11 @@ fn render_slide_svg(
                             ..Default::default()
                         });
                     }
-                    "rPr" if cur_run.is_some() => {
-                        in_run_pr = true;
-                        apply_rpr(&e, cur_run.as_mut().unwrap());
+                    "rPr" => {
+                        if let Some(r) = cur_run.as_mut() {
+                            in_run_pr = true;
+                            apply_rpr(&e, r);
+                        }
                     }
                     "t" => in_text = true,
                     "solidFill" => {
@@ -524,20 +535,24 @@ fn render_slide_svg(
                         in_ln = true;
                         if let (Some(sh_mut), Some(wv)) = (cur_shape.as_mut(), attr_val(&e, "w")) {
                             if let Ok(emu) = wv.parse::<f64>() {
-                                sh_mut.stroke_w = (emu / EMU_PER_PX).clamp(0.5, 16.0);
+                                if emu.is_finite() {
+                                    sh_mut.stroke_w = (emu / EMU_PER_PX).clamp(0.5, 16.0);
+                                }
                             }
                         }
                     }
-                    "xfrm" if cur_shape.is_some() => {
-                        if let Some(rot) = attr_val(&e, "rot") {
+                    "xfrm" => {
+                        if let (Some(s), Some(rot)) = (cur_shape.as_mut(), attr_val(&e, "rot")) {
                             if let Ok(r) = rot.parse::<f64>() {
-                                cur_shape.as_mut().unwrap().rot_deg = r / 60000.0;
+                                if r.is_finite() {
+                                    s.rot_deg = r / 60000.0;
+                                }
                             }
                         }
                     }
-                    "prstGeom" if cur_shape.is_some() => {
-                        if let Some(p) = attr_val(&e, "prst") {
-                            cur_shape.as_mut().unwrap().prst_geom = p;
+                    "prstGeom" => {
+                        if let (Some(s), Some(p)) = (cur_shape.as_mut(), attr_val(&e, "prst")) {
+                            s.prst_geom = p;
                         }
                     }
                     _ => {}
@@ -546,53 +561,63 @@ fn render_slide_svg(
             Ok(Event::Empty(e)) => {
                 let name = local_name(e.name().as_ref());
                 match name.as_str() {
-                    "ph" if cur_shape.is_some() => {
-                        if let Some(t) = attr_val(&e, "type") {
+                    "ph" => {
+                        if let (Some(s), Some(t)) = (cur_shape.as_mut(), attr_val(&e, "type")) {
                             if t == "title" || t == "ctrTitle" {
-                                cur_shape.as_mut().unwrap().is_title = true;
+                                s.is_title = true;
                             }
                         }
                     }
-                    "prstGeom" if cur_shape.is_some() => {
-                        if let Some(p) = attr_val(&e, "prst") {
-                            cur_shape.as_mut().unwrap().prst_geom = p;
+                    "prstGeom" => {
+                        if let (Some(s), Some(p)) = (cur_shape.as_mut(), attr_val(&e, "prst")) {
+                            s.prst_geom = p;
                         }
                     }
-                    "off" if cur_shape.is_some() => {
-                        let s = cur_shape.as_mut().unwrap();
-                        if let Some(x) = attr_val(&e, "x").and_then(|v| v.parse::<f64>().ok()) {
-                            s.x = x / EMU_PER_PX;
-                        }
-                        if let Some(y) = attr_val(&e, "y").and_then(|v| v.parse::<f64>().ok()) {
-                            s.y = y / EMU_PER_PX;
-                        }
-                    }
-                    "ext" if cur_shape.is_some() && !in_bg => {
-                        let s = cur_shape.as_mut().unwrap();
-                        if s.w == 0.0 && s.h == 0.0 {
-                            if let Some(cx) = attr_val(&e, "cx").and_then(|v| v.parse::<f64>().ok()) {
-                                s.w = cx / EMU_PER_PX;
+                    "off" => {
+                        if let Some(s) = cur_shape.as_mut() {
+                            if let Some(x) = attr_val(&e, "x").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
+                                s.x = x / EMU_PER_PX;
                             }
-                            if let Some(cy) = attr_val(&e, "cy").and_then(|v| v.parse::<f64>().ok()) {
-                                s.h = cy / EMU_PER_PX;
+                            if let Some(y) = attr_val(&e, "y").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
+                                s.y = y / EMU_PER_PX;
                             }
                         }
                     }
-                    "pPr" if cur_para.is_some() => {
-                        apply_ppr(&e, cur_para.as_mut().unwrap());
+                    "ext" if !in_bg => {
+                        if let Some(s) = cur_shape.as_mut() {
+                            if s.w == 0.0 && s.h == 0.0 {
+                                if let Some(cx) = attr_val(&e, "cx").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
+                                    s.w = cx / EMU_PER_PX;
+                                }
+                                if let Some(cy) = attr_val(&e, "cy").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
+                                    s.h = cy / EMU_PER_PX;
+                                }
+                            }
+                        }
                     }
-                    "buChar" | "buAutoNum" if cur_para.is_some() => {
-                        cur_para.as_mut().unwrap().bullet = true;
+                    "pPr" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            apply_ppr(&e, p);
+                        }
                     }
-                    "buNone" if cur_para.is_some() => {
-                        cur_para.as_mut().unwrap().bullet = false;
+                    "buChar" | "buAutoNum" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            p.bullet = true;
+                        }
                     }
-                    "rPr" if cur_run.is_some() => {
-                        apply_rpr(&e, cur_run.as_mut().unwrap());
+                    "buNone" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            p.bullet = false;
+                        }
+                    }
+                    "rPr" => {
+                        if let Some(r) = cur_run.as_mut() {
+                            apply_rpr(&e, r);
+                        }
                     }
                     "srgbClr" | "schemeClr" => {
                         let hex = if name == "srgbClr" {
-                            attr_val(&e, "val")
+                            attr_val(&e, "val").filter(|h| is_valid_hex(h))
                         } else {
                             attr_val(&e, "val").map(|k| theme.resolve(&k))
                         };
@@ -630,7 +655,7 @@ fn render_slide_svg(
                             .map(|a| String::from_utf8_lossy(&a.value).into_owned());
                         if let Some(r) = rid {
                             if let Some(target) = rels.get(&r) {
-                                let short = target.rsplit('/').next().unwrap_or(target).to_string();
+                                let short = target.rsplit(['/', '\\']).next().unwrap_or(target).to_string();
                                 if in_bg {
                                     bg_image = Some(short);
                                 } else if let Some(s) = cur_shape.as_mut() {
@@ -639,12 +664,14 @@ fn render_slide_svg(
                             }
                         }
                     }
-                    "br" if cur_para.is_some() => {
-                        cur_para.as_mut().unwrap().runs.push(TextRun {
-                            text: "\n".into(),
-                            size_px: 16.0,
-                            ..Default::default()
-                        });
+                    "br" => {
+                        if let Some(p) = cur_para.as_mut() {
+                            p.runs.push(TextRun {
+                                text: "\n".into(),
+                                size_px: 16.0,
+                                ..Default::default()
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -683,11 +710,11 @@ fn render_slide_svg(
                     }
                     "gradFill" => {
                         if in_bg && grad_colors.len() >= 2 {
-                            bg_grad = Some((grad_colors[0].clone(), grad_colors.last().unwrap().clone()));
-                        } else if let Some(s) = cur_shape.as_mut() {
-                            if !grad_colors.is_empty() {
-                                s.fill = Some(grad_colors[0].clone());
+                            if let (Some(first), Some(last)) = (grad_colors.first(), grad_colors.last()) {
+                                bg_grad = Some((first.clone(), last.clone()));
                             }
+                        } else if let (Some(s), Some(first)) = (cur_shape.as_mut(), grad_colors.first()) {
+                            s.fill = Some(first.clone());
                         }
                         in_grad = false;
                     }
@@ -741,7 +768,8 @@ fn render_slide_svg(
 
     if let Some(img) = bg_image {
         body.push_str(&format!(
-            r#"<image href="/api/books/{book_id}/media/{img}" x="0" y="0" width="{sw:.1}" height="{sh:.1}" preserveAspectRatio="xMidYMid slice"/>"#,
+            r#"<image href="/api/books/{book_id}/media/{}" x="0" y="0" width="{sw:.1}" height="{sh:.1}" preserveAspectRatio="xMidYMid slice"/>"#,
+            xml_esc(&img)
         ));
     }
 
@@ -994,7 +1022,7 @@ fn apply_ppr(e: &BytesStart<'_>, para: &mut Paragraph) {
 }
 
 fn apply_rpr(e: &BytesStart<'_>, run: &mut TextRun) {
-    if let Some(sz) = attr_val(e, "sz").and_then(|v| v.parse::<f64>().ok()) {
+    if let Some(sz) = attr_val(e, "sz").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
         // OOXML sz is hundredths of a point; 1pt = 1.333px
         run.size_px = ((sz / 100.0) * 1.333).clamp(10.0, 72.0);
     }
@@ -1082,9 +1110,14 @@ fn wrap_text(s: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
+fn is_valid_hex(hex: &str) -> bool {
+    let h = hex.trim_start_matches('#');
+    (h.len() == 6 || h.len() == 3) && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn is_dark_hex(hex: &str) -> bool {
     let h = hex.trim_start_matches('#');
-    if h.len() != 6 {
+    if h.len() != 6 || !h.is_ascii() {
         return false;
     }
     let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(255) as f64;
@@ -1121,10 +1154,19 @@ fn truncate_chars(s: &str, max_len: usize) -> String {
 }
 
 fn xml_esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' | '\r' | '\t' => out.push(c),
+            c if (c as u32) < 0x20 => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1200,5 +1242,26 @@ mod tests {
         assert_eq!(entry.meta.bookmarks[0].title, "Hello PPTX Deck");
         assert!(entry.svg_pages[0].contains("Hello PPTX Deck"));
         assert!(entry.page_texts[0].contains("Hello PPTX Deck"));
+    }
+
+    #[test]
+    fn guards_non_ascii_hex_and_orphan_xml_tags() {
+        assert!(!is_dark_hex("ééé"));
+        assert!(!is_valid_hex("\" onload=\"alert(1)"));
+        assert!(is_valid_hex("0F172A"));
+        assert!(!xml_esc("ok\x00\x07bad").contains('\x00'));
+
+        let pres = br#"<p:presentation xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="12192000" cy="6858000"/><p:sldIdLst><p:sldId id="1" r:id="rId1"/></p:sldIdLst></p:presentation>"#;
+        let rels = br#"<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>"#;
+        let slide = r#"<p:sld><p:cSld><p:spTree><a:pPr algn="ctr"/><a:rPr sz="NaN"/><a:off x="NaN" y="0"/><p:sp><p:spPr><a:xfrm rot="inf"/><a:solidFill><a:srgbClr val="ééé"/></a:solidFill></p:spPr><p:txBody><a:p><a:r><a:rPr sz="2400"><a:solidFill><a:srgbClr val="&quot;x&quot;"/></a:solidFill></a:rPr><a:t>Safe&#x7;Text</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#.as_bytes();
+        let raw = build_zip(&[
+            ("ppt/presentation.xml", pres),
+            ("ppt/_rels/presentation.xml.rels", rels),
+            ("ppt/slides/slide1.xml", slide),
+        ]);
+        let entry = parse_pptx(&raw, "p2".into(), "weird.pptx".into(), PathBuf::from("weird.pptx")).unwrap();
+        assert_eq!(entry.meta.page_count, 1);
+        assert!(!entry.svg_pages[0].contains("onload="));
+        assert!(!entry.svg_pages[0].contains('\x07'));
     }
 }

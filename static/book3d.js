@@ -638,15 +638,16 @@ export class Book3DEngine {
   }
 
   async loadTexture(pageNum) {
-    if (!pageNum || pageNum < 1 || pageNum > this.totalPages) return this.whiteTex;
+    if (!pageNum || pageNum < 1 || pageNum > this.totalPages || this._lost) return this.whiteTex;
     if (this.texCache.has(pageNum)) {
       const hit = this.texCache.get(pageNum);
       this.texCache.delete(pageNum);
       this.texCache.set(pageNum, hit);
       return hit;
     }
+    const bookId = this.meta?.id;
     const url = this.cb.getPageUrl ? await this.cb.getPageUrl(pageNum) : null;
-    if (!url) return this.whiteTex;
+    if (!url || this._lost || this.meta?.id !== bookId) return this.whiteTex;
 
     return new Promise((resolve) => {
       const img = new Image();
@@ -656,6 +657,10 @@ export class Book3DEngine {
       img.onload = async () => {
         try {
           if (img.decode) await img.decode().catch(() => {});
+          if (this._lost || this.meta?.id !== bookId) {
+            resolve(this.whiteTex);
+            return;
+          }
           const natW = img.naturalWidth || 1000;
           const natH = img.naturalHeight || Math.round(natW / this.aspect);
           const isCompact = (this.container.clientWidth || window.innerWidth) < 600;
@@ -988,9 +993,10 @@ export class Book3DEngine {
         pointerDown.lastX = e.clientX;
         pointerDown.lastT = performance.now();
 
+        const dirSign = this.rtl ? 1 : -1;
         if (this.dragState.mode === 'slide') {
-          // Signed drag direction: never slide forward if user drags backward!
-          const signed = this.dragState.isFwd ? -dx : dx;
+          // Signed drag direction (RTL-aware): never slide forward if user drags backward!
+          const signed = (this.dragState.isFwd ? dx : -dx) * dirSign;
           const frac = Math.max(0, Math.min(1, signed / span));
           this.dragState.t = frac;
           this._camX = this.dragState.fromX + (this.dragState.toX - this.dragState.fromX) * frac;
@@ -999,9 +1005,10 @@ export class Book3DEngine {
           return;
         }
 
+        const fwdDx = dx * dirSign;
         const frac = this.dragState.isFwd
-          ? Math.max(0.01, Math.min(0.99, -dx / span))
-          : Math.max(0.01, Math.min(0.99, 1 - dx / span));
+          ? Math.max(0.01, Math.min(0.99, fwdDx / span))
+          : Math.max(0.01, Math.min(0.99, 1 + fwdDx / span));
         this.dragState.t = frac;
         if (!this.dragState.pending) {
           this.renderTurnSheetAt(frac, this.dragState.frontTex, this.dragState.backTex, Math.sin(frac * Math.PI) * 0.18);
@@ -1041,7 +1048,8 @@ export class Book3DEngine {
                 Object.assign(dsRef, session, { pending: false });
               } else if (dsRef.released && !dsRef.canceled) {
                 // Quick flick lifted before async prepareFlip finished — complete it smoothly
-                const fast = isFwd ? dsRef.lastVx < -0.3 : dsRef.lastVx > 0.3;
+                const fwdVx = dsRef.lastVx * (this.rtl ? 1 : -1);
+                const fast = isFwd ? fwdVx > 0.3 : fwdVx < -0.3;
                 const commit = fast || Math.abs(dsRef.t - (isFwd ? 0.01 : 0.99)) > 0.12;
                 const targetT = commit ? (isFwd ? 1 : 0) : (isFwd ? 0 : 1);
                 this.anim = { ...session, targetT, v: targetT > session.t ? 1.5 : -1.5, commit };
@@ -1117,12 +1125,13 @@ export class Book3DEngine {
         if (ds.pending) {
           ds.released = true;
         } else {
+          const fwdVx = ds.lastVx * (this.rtl ? 1 : -1);
           if (ds.mode === 'slide') {
-            const fast = ds.isFwd ? ds.lastVx < -0.35 : ds.lastVx > 0.35;
+            const fast = ds.isFwd ? fwdVx > 0.35 : fwdVx < -0.35;
             const commit = ds.t > 0.28 || fast;
             this.anim = { ...ds, targetT: commit ? 1 : 0, v: commit ? 2.0 : -2.0, commit };
           } else {
-            const fast = ds.isFwd ? ds.lastVx < -0.4 : ds.lastVx > 0.4;
+            const fast = ds.isFwd ? fwdVx > 0.4 : fwdVx < -0.4;
             const commit = ds.isFwd ? (ds.t > 0.32 || fast) : (ds.t < 0.68 || fast);
             const targetT = commit ? (ds.isFwd ? 1 : 0) : (ds.isFwd ? 0 : 1);
             this.anim = { ...ds, targetT, v: targetT > ds.t ? 1.5 : -1.5, commit };
@@ -1246,6 +1255,18 @@ export class Book3DEngine {
     }
     this.texCache.forEach((t) => this.releaseTex(t));
     this.texCache.clear();
+    const wt = this.whiteTex;
+    this.whiteTex = null;
+    [this.leftGeo, this.rightGeo, this.turnGeo, this.leftStack?.geometry, this.contactShadow?.geometry, this.curlShadow?.geometry]
+      .forEach((g) => { if (g && g.dispose) g.dispose(); });
+    const mats = [this.leftMat, this.rightMat, this.turnMat, this.contactShadow?.material, this.curlShadow?.material];
+    if (Array.isArray(this.leftStack?.material)) mats.push(...this.leftStack.material);
+    new Set(mats).forEach((m) => {
+      if (!m) return;
+      if (m.map && m.map !== wt && m.map.dispose) m.map.dispose();
+      if (m.dispose) m.dispose();
+    });
+    if (wt) wt.dispose();
     this.renderer.dispose();
     this.canvas.remove();
   }
